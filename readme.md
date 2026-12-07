@@ -85,7 +85,7 @@ Gensokyo 是一款兼容 [OneBot V11](https://github.com/botuniverse/onebot-11) 
 -  WebUI 管理界面
 -  指令黑白名单、URL 自动转换
 -  可自定义图片压缩/图床/OSS 服务（oss_type 统一选择，支持 11 种后端）
--  `[CQ:file]` 文件上传（支持本地路径/HTTP/base64 三种方式）
+-  `[CQ:file]` 文件上传（支持本地路径/HTTP/base64 三种方式；三种来源统一走腾讯上传链路，>5MB 自动分片，不再向腾讯提供文件外链）
 -  `send_private_msg_wakeup` C2C 互动召回消息
 -  `[CQ:active]` 主动消息标记，强制走主动推送通道
 -  `[CQ:wakeup,userid=xxx]` C2C 互动召回消息标记（在 send_private_msg 中指定目标用户）

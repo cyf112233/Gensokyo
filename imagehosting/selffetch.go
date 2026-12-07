@@ -28,7 +28,7 @@ const selfFetchTimeout = 30 * time.Second
 const selfFetchMaxHops = 10
 
 // resolveMaxHops 直链解析的重定向跳数上限（不含首跳）：短签名外链的正常形态是 1 跳
-//（302 → OSS 预签名直链），5 跳足以覆盖多级 CDN 跳转，超出视为异常交给调用方降级。
+// （302 → OSS 预签名直链），5 跳足以覆盖多级 CDN 跳转，超出视为异常交给调用方降级。
 const resolveMaxHops = 5
 
 // resolveTimeout 直链解析的总超时：只取响应头、不读图片字节，10 秒远宽于正常两跳。
@@ -113,30 +113,46 @@ func ensureFetchScheme(raw string) string {
 // reject 为 nil 视为调用方疏漏，直接报错，不发无防护的请求。
 // 失败返回错误，调用方记录 warn 后维持原 URL 直传（降级语义）。
 func FetchBytes(raw string, reject SSRFGuard) ([]byte, error) {
+	return FetchBytesWithLimit(raw, selfFetchMaxBytes, selfFetchTimeout, reject)
+}
+
+// FetchBytesWithLimit 与 FetchBytes 语义一致，但由调用方指定字节上限与总超时。
+//
+// 存在的理由：FetchBytes 的上限被钉在 selfFetchMaxBytes（20MB），只够图片；
+// 文件类媒体（FileType=4）官方允许到 200MB，且下载耗时远超 30 秒，需要放宽
+// 上限与超时。SSRF 防护（首跳 + 每一跳重定向复检、跳数上限、浏览器 UA）完全
+// 复用同一套逻辑，避免为文件另造一条无防护的下载通道。
+func FetchBytesWithLimit(raw string, maxBytes int64, timeout time.Duration, reject SSRFGuard) ([]byte, error) {
 	if raw == "" {
-		return nil, fmt.Errorf("图片自取: URL 为空")
+		return nil, fmt.Errorf("远程自取: URL 为空")
 	}
 	if reject == nil {
-		return nil, fmt.Errorf("图片自取: 缺少 SSRF 判定回调，拒绝发起请求")
+		return nil, fmt.Errorf("远程自取: 缺少 SSRF 判定回调，拒绝发起请求")
+	}
+	if maxBytes <= 0 {
+		maxBytes = selfFetchMaxBytes
+	}
+	if timeout <= 0 {
+		timeout = selfFetchTimeout
 	}
 	raw = ensureFetchScheme(raw)
 	if reject(raw) {
-		return nil, fmt.Errorf("图片自取: SSRF 阻止: 首跳目标为私有/回环地址: %s", raw)
+		return nil, fmt.Errorf("远程自取: SSRF 阻止: 首跳目标为私有/回环地址: %s", raw)
 	}
 	req, err := http.NewRequest(http.MethodGet, raw, nil)
 	if err != nil {
-		return nil, fmt.Errorf("图片自取: 创建请求失败: %w", err)
+		return nil, fmt.Errorf("远程自取: 创建请求失败: %w", err)
 	}
 	req.Header.Set("User-Agent", selfFetchUA)
 
 	client := &http.Client{
-		Timeout: selfFetchTimeout,
+		Timeout: timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= selfFetchMaxHops {
-				return fmt.Errorf("图片自取: 重定向次数超过上限 %d", selfFetchMaxHops)
+				return fmt.Errorf("远程自取: 重定向次数超过上限 %d", selfFetchMaxHops)
 			}
 			if reject(req.URL.String()) {
-				return fmt.Errorf("图片自取: SSRF 阻止: 重定向目标为私有/回环地址: %s", req.URL.String())
+				return fmt.Errorf("远程自取: SSRF 阻止: 重定向目标为私有/回环地址: %s", req.URL.String())
 			}
 			return nil
 		},
@@ -144,19 +160,19 @@ func FetchBytes(raw string, reject SSRFGuard) ([]byte, error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("图片自取: 请求失败: %w", err)
+		return nil, fmt.Errorf("远程自取: 请求失败: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("图片自取: 返回 HTTP %d: %s", resp.StatusCode, raw)
+		return nil, fmt.Errorf("远程自取: 返回 HTTP %d: %s", resp.StatusCode, raw)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, selfFetchMaxBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("图片自取: 读取响应失败: %w", err)
+		return nil, fmt.Errorf("远程自取: 读取响应失败: %w", err)
 	}
-	if int64(len(data)) > selfFetchMaxBytes {
-		return nil, fmt.Errorf("图片自取: 响应超过大小上限 %d 字节: %s", selfFetchMaxBytes, raw)
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("远程自取: 响应超过大小上限 %d 字节: %s", maxBytes, raw)
 	}
 	return data, nil
 }

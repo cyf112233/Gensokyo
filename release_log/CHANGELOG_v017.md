@@ -6,6 +6,15 @@
 
 ## ✨ 新功能 / 变更
 
+### 文件消息收敛为腾讯上传链路：不再向外提供文件链接
+
+- **修改**：`handlers/file_upload_remote.go`（新增）把 `url_file` / `url_files` / `unknown_file` 三个分支从「构造 `RichMediaMessage.URL` 交给腾讯拉取」改为「自取字节 → 走官方上传链路」：`>5MB` 分片上传（`upload_prepare` → 预签名 PUT → `upload_part_finish` → `merge`），`≤5MB` 走官方 `file_data` 直传。两条子路径的地址均由腾讯下发，程序不再提供任何文件外链。
+- **修改**：`handlers/send_group_msg.go` 群聊与私聊共 6 处文件分支统一收口到 `fileMessageFromURLBranch`；失败返回 `错误: 上传文件失败`，不再降级为外链直传。
+- **修改**：`imagehosting/selffetch.go` 新增 `FetchBytesWithLimit(raw, maxBytes, timeout, reject)`，供文件自取放宽到 200MB / 5 分钟；`FetchBytes` 委托实现，行为不变。
+- **修改**：`handlers/shortlived_image.go` 新增注入缝 `fetchFileBytes`（复用 `isPrivateOrLoopback` 逐跳 SSRF 防护）。
+- **影响**：文件发送不再受「外链必须公网 https」约束，200MB 大文件获得真实分块上传能力；cloudflared / 反代场景无需再为文件单独暴露公网地址。
+- **测试**：新增 `handlers/file_upload_remote_test.go`（小文件直传、大文件分片、SSRF 拒绝、失败不降级、file_name 优先）；`go build ./...` / `go vet ./...` / `go test ./...`（27 包）全通过。
+
 ### 图床对外地址解耦：新增 public_url（cloudflared / 反代场景）
 
 - **修改**：`structs/structs.go` / `config/config.go` / `template/config_template.go` 新增配置 `public_url`（含协议的基础地址，如 `https://xxx.trycloudflare.com`），并新增 `config.GetPublicURL()`。

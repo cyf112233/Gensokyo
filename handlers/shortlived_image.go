@@ -22,6 +22,7 @@ import (
 	"context"
 	"encoding/base64"
 	"strings"
+	"time"
 
 	"github.com/hoshinonyaruko/gensokyo/imagehosting"
 	"github.com/hoshinonyaruko/gensokyo/images"
@@ -39,6 +40,12 @@ var (
 	//（首跳 + 每一跳重定向都复检，复检点见 imagehosting.FetchBytes）。
 	selfFetchBytes = func(raw string) ([]byte, error) {
 		return imagehosting.FetchBytes(raw, isPrivateOrLoopback)
+	}
+	// fetchFileBytes 文件类媒体自取：上限放宽到硬限制（200MB）、超时放宽到 5 分钟。
+	// 图片自取上限只有 20MB/30s，装不下 200MB 文件；SSRF 防护与图片自取共用同一套
+	// imagehosting 实现（首跳 + 每一跳重定向复检）。
+	fetchFileBytes = func(raw string) ([]byte, error) {
+		return imagehosting.FetchBytesWithLimit(raw, getHardLimit(), 5*time.Minute, isPrivateOrLoopback)
 	}
 	// selfFetchSSRFBlocked 自取入口的私有/回环判定（同 isPrivateOrLoopback）：
 	// 入口先判可以在建连前就降级并给出专门 warn，FetchBytes 的逐跳复检是第二层防线。

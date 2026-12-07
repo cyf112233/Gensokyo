@@ -1681,45 +1681,10 @@ if isPrivateOrLoopback("https://" + recordURLs[0]) {
 		}
 		return messageToCreate
 	} else if fileURLs, ok := foundItems["url_file"]; ok && len(fileURLs) > 0 {
-		// 提取文件名，优先使用 file_name 参数，否则自动从 URL 提取
-		fileName := ""
-		if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-			fileName = fns[0]
-		} else {
-			fileName = filepath.Base(fileURLs[0])
-			if fileName == "." || fileName == "/" {
-				fileName = ""
-			}
-		}
-		// 发链接文件 http
-		return &dto.RichMediaMessage{
-			EventID:    id,
-			FileType:   4,           // 4代表文件
-			URL:        "http://" + fileURLs[0],
-			Content:    fileName,
-			FileName:   fileName,
-			SrvSendMsg: false,
-		}
+	// 文件外链统一收敛到腾讯上传链路（>5MB 分片、≤5MB file_data，不再向腾讯提供外链 URL）
+	return fileMessageFromURLBranch(foundItems, fileURLs[0], "http", eventid, id, msgseq, true, groupid, apiv2)
 	} else if fileURLs, ok := foundItems["url_files"]; ok && len(fileURLs) > 0 {
-		// 提取文件名，优先使用 file_name 参数，否则自动从 URL 提取
-		fileName := ""
-		if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-			fileName = fns[0]
-		} else {
-			fileName = filepath.Base(fileURLs[0])
-			if fileName == "." || fileName == "/" {
-				fileName = ""
-			}
-		}
-		// 发链接文件 https
-		return &dto.RichMediaMessage{
-			EventID:    id,
-			FileType:   4,           // 4代表文件
-			URL:        "https://" + fileURLs[0],
-			Content:    fileName,
-			FileName:   fileName,
-			SrvSendMsg: false,
-		}
+	return fileMessageFromURLBranch(foundItems, fileURLs[0], "https", eventid, id, msgseq, true, groupid, apiv2)
 	} else if base64Files, ok := foundItems["base64_file"]; ok && len(base64Files) > 0 {
 	   // base64文件数据上传到 QQ CDN
 	   messageToCreate, err := createAndUploadMediaMessage(context.TODO(), base64Files[0], eventid, 4, false, "", groupid, id, msgseq, apiv2)
@@ -1765,25 +1730,8 @@ if isPrivateOrLoopback("https://" + recordURLs[0]) {
 	    SrvSendMsg: false,
 	   }
 	  } else if unknownFiles, ok := foundItems["unknown_file"]; ok && len(unknownFiles) > 0 {
-	   // 无前缀文件，尝试作为 URL 处理
-	   fileName := ""
-	   if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-	    fileName = fns[0]
-	   }
-	   mylog.Printf("unknown_file 作为 URL 文件尝试发送: %s", unknownFiles[0])
-	   safeURL, blocked := normalizeAndCheckSSRF(unknownFiles[0])
-	   if blocked {
-	    mylog.Printf("SSRF 阻止: unknown_file 目标地址不安全: %s", unknownFiles[0])
-	    return nil
-	   }
-	   return &dto.RichMediaMessage{
-	    EventID:    id,
-	    FileType:   4,
-	    URL:        safeURL,
-	    Content:    fileName,
-	    FileName:   fileName,
-	    SrvSendMsg: false,
-	   }
+	   // 文件外链统一收敛到腾讯上传链路（>5MB 分片、≤5MB file_data，不再向腾讯提供外链 URL）
+	   return fileMessageFromURLBranch(foundItems, unknownFiles[0], "http", eventid, id, msgseq, true, groupid, apiv2)
 	  } else {
 	   // 返回文本信息
 	   return &dto.MessageToCreate{
@@ -2413,45 +2361,10 @@ if isPrivateOrLoopback("https://" + recordURLs[0]) {
 		}
 		return messageToCreate
 	} else if fileURLs, ok := foundItems["url_file"]; ok && len(fileURLs) > 0 {
-		// 提取文件名，优先使用 file_name 参数，否则自动从 URL 提取
-		fileName := ""
-		if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-			fileName = fns[0]
-		} else {
-			fileName = filepath.Base(fileURLs[0])
-			if fileName == "." || fileName == "/" {
-				fileName = ""
-			}
-		}
-		// 发链接文件 http
-		return &dto.RichMediaMessage{
-			EventID:    id,
-			FileType:   4,           // 4代表文件
-			URL:        "http://" + fileURLs[0],
-			Content:    fileName,
-			FileName:   fileName,
-			SrvSendMsg: false,
-		}
+	// 文件外链统一收敛到腾讯上传链路（>5MB 分片、≤5MB file_data，不再向腾讯提供外链 URL）
+	return fileMessageFromURLBranch(foundItems, fileURLs[0], "http", eventid, id, msgseq, false, userid, apiv2)
 	} else if fileURLs, ok := foundItems["url_files"]; ok && len(fileURLs) > 0 {
-		// 提取文件名，优先使用 file_name 参数，否则自动从 URL 提取
-		fileName := ""
-		if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-			fileName = fns[0]
-		} else {
-			fileName = filepath.Base(fileURLs[0])
-			if fileName == "." || fileName == "/" {
-				fileName = ""
-			}
-		}
-		// 发链接文件 https
-		return &dto.RichMediaMessage{
-			EventID:    id,
-			FileType:   4,           // 4代表文件
-			URL:        "https://" + fileURLs[0],
-			Content:    fileName,
-			FileName:   fileName,
-			SrvSendMsg: false,
-		}
+	return fileMessageFromURLBranch(foundItems, fileURLs[0], "https", eventid, id, msgseq, false, userid, apiv2)
 	} else if base64Files, ok := foundItems["base64_file"]; ok && len(base64Files) > 0 {
 	   // base64文件数据上传到 QQ CDN
 	   messageToCreate, err := createAndUploadMediaMessagePrivate(context.TODO(), base64Files[0], eventid, 4, false, "", userid, id, msgseq, apiv2)
@@ -2497,25 +2410,8 @@ if isPrivateOrLoopback("https://" + recordURLs[0]) {
 	    SrvSendMsg: false,
 	   }
 	  } else if unknownFiles, ok := foundItems["unknown_file"]; ok && len(unknownFiles) > 0 {
-	   // 无前缀文件，尝试作为 URL 处理
-	   fileName := ""
-	   if fns, ok := foundItems["file_name"]; ok && len(fns) > 0 && fns[0] != "" {
-	    fileName = fns[0]
-	   }
-	   mylog.Printf("unknown_file 作为 URL 文件尝试发送: %s", unknownFiles[0])
-	   safeURL, blocked := normalizeAndCheckSSRF(unknownFiles[0])
-	   if blocked {
-	    mylog.Printf("SSRF 阻止: unknown_file 目标地址不安全: %s", unknownFiles[0])
-	    return nil
-	   }
-	   return &dto.RichMediaMessage{
-	    EventID:    id,
-	    FileType:   4,
-	    URL:        safeURL,
-	    Content:    fileName,
-	    FileName:   fileName,
-	    SrvSendMsg: false,
-	   }
+	   // 文件外链统一收敛到腾讯上传链路（>5MB 分片、≤5MB file_data，不再向腾讯提供外链 URL）
+	   return fileMessageFromURLBranch(foundItems, unknownFiles[0], "http", eventid, id, msgseq, false, userid, apiv2)
 	  } else {
 	   // 返回文本信息
 	   return &dto.MessageToCreate{
