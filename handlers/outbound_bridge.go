@@ -255,6 +255,20 @@ func sendOutboundReceipt(client callapi.Client, api, apiv2 openapi.OpenAPI, msg 
 			rememberLatestBotGroupMessageInGroup(string(target.Group.OpenID), &dto.GroupMessageResponse{Message: &dto.Message{ID: realID}})
 		}
 	}
+	// 出站消息补记会话上下文，供仅凭 message_id 的撤回反查（对齐 legacy SendResponse/SendC2CResponse）。
+	// 分层路径优先用已解析的 target.OpenID，避免依赖 Params 是否已覆写为真实 OpenID。
+	if realID != "" {
+		switch target.Kind {
+		case identity.TargetGroup:
+			if target.Group != nil && target.Group.OpenID != "" {
+				idmap.StoreMsgContext(realID, "group", string(target.Group.OpenID))
+			}
+		case identity.TargetPrivate:
+			if target.User != nil && target.User.OpenID != "" {
+				idmap.StoreMsgContext(realID, "c2c", string(target.User.OpenID))
+			}
+		}
+	}
 	if config.GetNoRetMsg() {
 		return ""
 	}

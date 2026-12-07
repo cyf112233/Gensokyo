@@ -1,7 +1,6 @@
 package cqparse
 
 import (
-	"net/url"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -147,14 +146,50 @@ func trimFilePrefix(fileContent string) string {
 	return strings.TrimPrefix(fileContent, "file://")
 }
 
+// tolerantPathUnescape 对路径做容错 URL 解码：合法 %XX 解为对应字节，
+// 非法转义（文件名中的裸 %，如 "Bitter100%]"）原样保留 %。
+// 标准 url.PathUnescape 遇到非法转义会整体失败，导致含 % 的合法文件名无法解析；
+// 与 handlers.safeLocalPath 同源，仅依赖 stdlib。
+func tolerantPathUnescape(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, lo := hexNibble(s[i+1]), hexNibble(s[i+2])
+			if hi >= 0 && lo >= 0 {
+				b.WriteByte(byte(hi<<4 | lo))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// hexNibble 返回十六进制字符对应的 4 位值，非十六进制字符返回 -1。
+func hexNibble(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	default:
+		return -1
+	}
+}
+
 // resolveLocalMediaPath 解析 file:// 本地路径，返回安全化的绝对路径。
 func resolveLocalMediaPath(fileContent string) (string, error) {
 	cleanContent := trimFilePrefix(fileContent)
-	// URL 解码（如 %E7%A5%9E → 神）
-	decoded, err := url.PathUnescape(cleanContent)
-	if err != nil {
-		return "", err
-	}
+	// URL 解码（如 %E7%A5%9E → 神）；对文件名中的裸 % 做容错
+	decoded := tolerantPathUnescape(cleanContent)
 	// 明确拒绝包含 .. 的路径（须在 Clean 之前检查）
 	if strings.Contains(decoded, "..") {
 		return "", errUnsafeLocalPath
