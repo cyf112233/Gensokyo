@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"time"
 
 	"github.com/hoshinonyaruko/gensokyo/images"
@@ -34,6 +36,13 @@ var fileTypeSoftLimits = map[int]int64{
 }
 
 const defaultBlockSize = 5 * 1024 * 1024 // 5MB（备用，优先用服务端下发的 block_size）
+
+// partFinishMaxAttempts 分片完成通知的最大尝试次数（含首次）。
+const partFinishMaxAttempts = 4
+
+// retryablePartFinishErr 匹配官方分片完成通知中可重试的错误：
+// 850012「bdh need retry」以及 5xx 服务端错误。
+var retryablePartFinishErr = regexp.MustCompile(`850012|5[0-9]{2}`)
 
 // needsChunkedUpload 判断 base64/二进制直传是否必须改走分片上传。
 // 判据只有一条：超过官方 file_data 直传上限（5MB）。
@@ -65,13 +74,16 @@ func chunkedUpload(ctx context.Context, apiv2 openapi.OpenAPI, id string, isGrou
 	}
 
 	// 1. 预上传
+	// 官方 upload_prepare 必须带 sha1，否则报 40093006；md5_10m 可选。
 	md5Hash := computeMD5(data)
+	sha1Hash := computeSHA1(data)
 	md510m := computeMD510m(data)
 	prepareReq := &dto.UploadPrepareRequest{
 		FileType: fileType,
 		FileSize: fmt.Sprintf("%d", fileSize),
 		FileName: fileName,
 		MD5:      md5Hash,
+		SHA1:     sha1Hash,
 		MD510m:   md510m,
 	}
 
@@ -95,12 +107,24 @@ func chunkedUpload(ctx context.Context, apiv2 openapi.OpenAPI, id string, isGrou
 	}
 
 	// 2. 逐片上传
+	// 官方 parts[].index 的起点不固定（实测多为 1，也可能为 0）；
+	// 以最小 index 归一为从 0 开始的偏移，避免切片错位被判 md5 不符（850012）。
+	minIndex := prepareResp.Parts[0].Index
+	for _, p := range prepareResp.Parts {
+		if p.Index < minIndex {
+			minIndex = p.Index
+		}
+	}
 	client := &http.Client{Timeout: 300 * time.Second}
 	for _, part := range prepareResp.Parts {
-		start := part.Index * blockSize
+		offset := part.Index - minIndex
+		start := offset * blockSize
 		end := start + blockSize
 		if end > fileSize {
 			end = fileSize
+		}
+		if start > fileSize {
+			start = fileSize
 		}
 		chunkData := data[start:end]
 
@@ -121,18 +145,19 @@ func chunkedUpload(ctx context.Context, apiv2 openapi.OpenAPI, id string, isGrou
 			return "", fmt.Errorf("分片 PUT 返回非预期状态码 (part %d): %d", part.Index, resp.StatusCode)
 		}
 
-		// 2b. 通知服务端分片完成
+		// 2b. 通知服务端分片完成，part_index 用官方返回的原始 index。
+		// 对 850012 / 5xx 等瞬时错误做退避重试。
 		partFinishReq := &dto.UploadPartFinishRequest{
 			UploadID:  prepareResp.UploadID,
 			PartIndex: part.Index,
 			BlockSize: fmt.Sprintf("%d", len(chunkData)),
 			MD5:       partMD5,
 		}
-		if err := apiv2.FileUploadPartFinish(ctx, id, isGroup, partFinishReq); err != nil {
+		if err := retryPartFinish(ctx, apiv2, id, isGroup, partFinishReq); err != nil {
 			return "", fmt.Errorf("分片完成通知失败 (part %d): %w", part.Index, err)
 		}
 
-		mylog.Printf("分片 %d/%d 上传完成", part.Index+1, len(prepareResp.Parts))
+		mylog.Printf("分片 %d/%d 上传完成", offset+1, len(prepareResp.Parts))
 	}
 
 	// 3. 合并分片
@@ -209,6 +234,32 @@ func computeMD5(data []byte) string {
 	h := md5.New()
 	h.Write(data)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// computeSHA1 计算文件的 sha1，官方 upload_prepare 必填字段。
+func computeSHA1(data []byte) string {
+	h := sha1.New()
+	h.Write(data)
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// partFinishRetryBase 重试基础间隔，第 n 次重试等待 n * base。测试中被置零以避免真实 sleep。
+var partFinishRetryBase = 2 * time.Second
+
+// retryPartFinish 通知服务端某分片上传完成，对可重试错误做退避重试。
+// 官方偶发返回 850012（bdh need retry）或 5xx，直接失败会导致整批分片作废。
+func retryPartFinish(ctx context.Context, apiv2 openapi.OpenAPI, id string, isGroup bool, req *dto.UploadPartFinishRequest) error {
+	var err error
+	for attempt := 0; attempt < partFinishMaxAttempts; attempt++ {
+		err = apiv2.FileUploadPartFinish(ctx, id, isGroup, req)
+		if err == nil || !retryablePartFinishErr.MatchString(err.Error()) {
+			return err
+		}
+		if attempt < partFinishMaxAttempts-1 {
+			time.Sleep(time.Duration(attempt+1) * partFinishRetryBase)
+		}
+	}
+	return err
 }
 
 // computeMD510m 计算文件前 10002432 字节（约 10MB）的 MD5
