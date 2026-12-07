@@ -11,7 +11,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	neturl "net/url"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -59,14 +58,51 @@ var (
 
 // ---------- 安全工具函数 ----------
 
+// tolerantPathUnescape 对路径做容错 URL 解码：合法的 %XX 转义解为对应字节，
+// 非法转义（如文件名中的裸 %，"Bitter100%]"）原样保留 % 字符。
+// 标准 neturl.PathUnescape 遇到任何非法转义会整体失败，导致含 % 的合法文件名
+// （如 "[怪奇日蚀][Bitter100%]_114514.zip"）解析失败；这里逐字节扫描规避该问题。
+// 注意：解码后的 .. 路径穿越校验仍由 safeLocalPath 负责，安全性不降低。
+func tolerantPathUnescape(s string) string {
+	if !strings.Contains(s, "%") {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		if s[i] == '%' && i+2 < len(s) {
+			hi, lo := hexNibble(s[i+1]), hexNibble(s[i+2])
+			if hi >= 0 && lo >= 0 {
+				b.WriteByte(byte(hi<<4 | lo))
+				i += 3
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+		i++
+	}
+	return b.String()
+}
+
+// hexNibble 返回十六进制字符对应的 4 位值，非十六进制字符返回 -1。
+func hexNibble(c byte) int {
+	switch {
+	case c >= '0' && c <= '9':
+		return int(c - '0')
+	case c >= 'a' && c <= 'f':
+		return int(c-'a') + 10
+	case c >= 'A' && c <= 'F':
+		return int(c-'A') + 10
+	default:
+		return -1
+	}
+}
+
 // safeLocalPath 校验并安全化本地文件路径，防止路径穿越
 // baseDir 是允许访问的基础目录，返回的路径必须在 baseDir 内
 func safeLocalPath(filePath string, baseDir string) (string, error) {
-	// URL 解码（如 %E7%A5%9E → 神）
-	decoded, err := neturl.PathUnescape(filePath)
-	if err != nil {
-		return "", fmt.Errorf("路径解码失败: %w", err)
-	}
+	// URL 解码（如 %E7%A5%9E → 神）；对文件名中的裸 % 做容错，避免整体解码失败
+	decoded := tolerantPathUnescape(filePath)
 	// 明确拒绝包含 .. 的路径（须在 Clean 之前检查，否则 /../ 在根路径会被折叠后绕过校验）
 	if strings.Contains(decoded, "..") {
 		return "", fmt.Errorf("路径包含非法字符: ..")
@@ -276,6 +312,30 @@ func cacheMessageIDForReceipt(realID string) int64 {
 	return id
 }
 
+// rememberOutboundMsgContext 在出站发送成功、拿到真实 message_id 时记录其所属会话，
+// 使 OneBot 客户端仅凭 message_id（delete_msg 标准用法）即可撤回机器人自己发出的消息。
+// 入站消息由 Processor 的 StoreMsgContext 记录；此前出站未记录，导致 jmbot 撤回
+// "正在检查/正在下载"等提示消息时反查不到会话、返回 1400。
+// group_id 走群撤回、user_id 走 C2C 撤回；两者皆缺时跳过（保持 delete_msg 的参数校验语义）。
+func rememberOutboundMsgContext(realID string, message *callapi.ActionMessage) {
+	if realID == "" || message == nil {
+		return
+	}
+	if groupID := actionIDString(message.Params.GroupID); groupID != "0" && groupID != "" {
+		groupOpenID := strings.TrimSpace(idmap.ResolveOriginalID(groupID))
+		if groupOpenID != "" && !(isNumericID(groupID) && groupOpenID == groupID) {
+			idmap.StoreMsgContext(realID, "group", groupOpenID)
+			return
+		}
+	}
+	if userID := actionIDString(message.Params.UserID); userID != "0" && userID != "" {
+		userOpenID := strings.TrimSpace(idmap.ResolveOriginalID(userID))
+		if userOpenID != "" && !(isNumericID(userID) && userOpenID == userID) {
+			idmap.StoreMsgContext(realID, "c2c", userOpenID)
+		}
+	}
+}
+
 // 定义了一个符合 Client 接口的 HttpAPIClient 结构体
 type HttpAPIClient struct {
 	// 可添加所需字段
@@ -351,6 +411,8 @@ func SendResponse(client callapi.Client, err error, message *callapi.ActionMessa
 	if resp != nil {
 		// 写缓存失败不回 failed：消息已发出，回成功回执 message_id=0
 		messageID64 = cacheMessageIDForReceipt(resp.Message.ID)
+		// 出站消息补记会话上下文，供仅凭 message_id 的撤回反查（私聊/群）
+		rememberOutboundMsgContext(resp.Message.ID, message)
 		response.Data.MessageID = int(messageID64)
 		// 发送成功 增加今日发信息数
 		botstats.RecordMessageSent()
@@ -589,6 +651,8 @@ func SendC2CResponse(client callapi.Client, err error, message *callapi.ActionMe
 	if resp != nil {
 		// 写缓存失败不回 failed：消息已发出，回成功回执 message_id=0
 		response.Data.MessageID = int(cacheMessageIDForReceipt(resp.Message.ID))
+		// 出站消息补记会话上下文，供仅凭 message_id 的撤回反查（私聊/群）
+		rememberOutboundMsgContext(resp.Message.ID, message)
 		// 发送成功 增加今日发信息数
 		botstats.RecordMessageSent()
 	} else {
@@ -2914,9 +2978,9 @@ func resolveMarkdownMediaReferences(content string, resolve func(path string) (s
 }
 
 // ResolveMarkdownImages 处理 Markdown 内容中的 ![](path) 图片、[link](path) 和 HTML img 标签
-// - 本地文件路径（file:// 或绝对路径）→ 上传到 QQ CDN，替换为 CDN URL
-// - HTTP(S) URL → 直接保留
-//   （短签名域（ChatGLM 图床等）→ 自取字节后走上面那条本地上传流程换外链，失败维持原外链）
+//   - 本地文件路径（file:// 或绝对路径）→ 上传到 QQ CDN，替换为 CDN URL
+//   - HTTP(S) URL → 直接保留
+//     （短签名域（ChatGLM 图床等）→ 自取字节后走上面那条本地上传流程换外链，失败维持原外链）
 func ResolveMarkdownImages(content string, apiv2 openapi.OpenAPI) string {
 	return resolveMarkdownMediaReferences(content, func(mediaPath string) (string, bool) {
 		if strings.HasPrefix(mediaPath, "http://") || strings.HasPrefix(mediaPath, "https://") {
