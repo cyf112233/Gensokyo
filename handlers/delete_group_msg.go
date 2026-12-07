@@ -163,6 +163,18 @@ func actionIDString(value interface{}) string {
 		return ""
 	case string:
 		return strings.TrimSpace(typed)
+	case float64:
+		// JSON 数字经 interface{} 直传（未经 ParamsContent.UnmarshalJSON）时是 float64，
+		// fmt.Sprint 对大数会输出 1.23456789e+09，必须按整数格式还原
+		return strconv.FormatFloat(typed, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(typed), 'f', -1, 32)
+	case int:
+		return strconv.Itoa(typed)
+	case int64:
+		return strconv.FormatInt(typed, 10)
+	case uint64:
+		return strconv.FormatUint(typed, 10)
 	default:
 		return strings.TrimSpace(fmt.Sprint(typed))
 	}

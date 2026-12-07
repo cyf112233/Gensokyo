@@ -95,6 +95,8 @@ func (p *Processors) ProcessC2CMessage(data *dto.WSC2CMessageData) error {
 			messageID = safeMessageID(messageID64)
 			mylog.Printf("[message] c2c msg_id mapped: raw_msg=%s vMsg=%d", data.ID, messageID64)
 		}
+		// 记录 message_id 所属会话，供 delete_msg 仅凭 message_id 撤回（OneBot 标准用法）
+		idmap.StoreMsgContext(data.ID, "c2c", data.Author.ID)
 		if config.GetAutoBind() {
 			if len(data.Attachments) > 0 && data.Attachments[0].URL != "" {
 				p.Autobind(data)

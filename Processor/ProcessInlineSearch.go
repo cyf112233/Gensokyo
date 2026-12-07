@@ -189,6 +189,8 @@ func (p *Processors) ProcessInlineSearch(data *dto.WSInteractionData) error {
 				}
 
 				messageID := safeMessageID(messageID64)
+				// 内联搜索产生的群消息同样登记会话上下文，供 delete_msg 仅凭 message_id 撤回
+				idmap.StoreMsgContext(data.ID, "group", data.GroupOpenID)
 
 				var selfid64 int64
 				if config.GetUseUin() {

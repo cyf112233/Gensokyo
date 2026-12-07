@@ -93,8 +93,8 @@ func assertDeleteMsgOK(t *testing.T, client *contractTestClient, raw string, wan
 	}
 }
 
-// TestDeleteMsgRequiresGroupOrUser 缺 group_id/user_id → 1400 / failed，且不触碰上游。
-func TestDeleteMsgRequiresGroupOrUser(t *testing.T) {
+// TestDeleteMsgNoContextRepliesParam 没有任何会话线索（显式 ID 与上下文都缺）→ 1400 / failed，且不触碰上游。
+func TestDeleteMsgNoContextRepliesParam(t *testing.T) {
 	client := &contractTestClient{}
 	api := &deleteMsgTestAPI{}
 
@@ -210,4 +210,206 @@ func TestDeleteMsgUnmappedGroupRepliesParam(t *testing.T) {
 	if msg, _ := client.last["message"].(string); !strings.Contains(msg, "无法反查") {
 		t.Errorf("message 应说明无法反查: %v", client.last["message"])
 	}
+}
+
+// TestDeleteMsgInfersGroupFromMessageContext 只给 message_id（OneBot 标准用法）时，
+// 用入站记录的会话上下文推断群 OpenID，不应再要求 group_id。
+func TestDeleteMsgInfersGroupFromMessageContext(t *testing.T) {
+	const realMsgID = "ROBOT1.0_DELETE_INFER_GROUP"
+	idmap.StoreMsgContext(realMsgID, "group", deleteMsgGroupOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{MessageID: deleteMsgMessageID(t, realMsgID)},
+		Echo:   "del-infer-group",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.groupCalls != 1 || api.c2cCalls != 0 {
+		t.Fatalf("应由 message_id 推断为群撤回: group=%d c2c=%d", api.groupCalls, api.c2cCalls)
+	}
+	if api.groupID != deleteMsgGroupOpenID {
+		t.Errorf("推断出的 group_openid = %q, want %q", api.groupID, deleteMsgGroupOpenID)
+	}
+	if api.messageID != realMsgID {
+		t.Errorf("message_id = %q, want %q", api.messageID, realMsgID)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-infer-group")
+}
+
+// TestDeleteMsgInfersC2CFromMessageContext 单聊消息同样能只凭 message_id 撤回。
+func TestDeleteMsgInfersC2CFromMessageContext(t *testing.T) {
+	const realMsgID = "ROBOT1.0_DELETE_INFER_C2C"
+	idmap.StoreMsgContext(realMsgID, "c2c", deleteMsgUserOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{MessageID: deleteMsgMessageID(t, realMsgID)},
+		Echo:   "del-infer-c2c",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.c2cCalls != 1 || api.groupCalls != 0 {
+		t.Fatalf("应由 message_id 推断为 C2C 撤回: group=%d c2c=%d", api.groupCalls, api.c2cCalls)
+	}
+	if api.userID != deleteMsgUserOpenID {
+		t.Errorf("推断出的 user_openid = %q, want %q", api.userID, deleteMsgUserOpenID)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-infer-c2c")
+}
+
+// TestDeleteMsgExpiredWindowHint 官方 40064004 应翻译成「超过 2 分钟」，而不是只透传错误码。
+func TestDeleteMsgExpiredWindowHint(t *testing.T) {
+	groupID := deleteMsgVirtualID(t, deleteMsgGroupOpenID)
+	api := &deleteMsgTestAPI{err: errors.New(`code:400, text:{"message":"消息超过撤回时限","code":40064004}`)}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{GroupID: groupID, MessageID: deleteMsgMessageID(t, "ROBOT1.0_DELETE_EXPIRED")},
+		Echo:   "del-expired",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	assertFailedReceipt(t, client, raw, sendFailRetCode, "del-expired")
+	msg, _ := client.last["message"].(string)
+	if !strings.Contains(msg, "40064004") || !strings.Contains(msg, "2 分钟") {
+		t.Errorf("message 应带错误码并翻译为 2 分钟时限: %v", msg)
+	}
+}
+
+// TestDeleteMsgVirtualIDExpiredRepliesParam 虚拟 message_id 反查不到真实 ID 时回 1400，不拿虚拟号硬调上游。
+func TestDeleteMsgVirtualIDExpiredRepliesParam(t *testing.T) {
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{GroupID: deleteMsgVirtualID(t, deleteMsgGroupOpenID), MessageID: "123456789012345678"},
+		Echo:   "del-stale-virtual",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	assertFailedReceipt(t, client, raw, sendParamRetCode, "del-stale-virtual")
+	if api.groupCalls != 0 || api.c2cCalls != 0 {
+		t.Errorf("反查失败不应调用撤回: group=%d c2c=%d", api.groupCalls, api.c2cCalls)
+	}
+}
+
+// TestDeleteMsgZeroIDsTreatedAsMissing OneBot 客户端常用 0 表示「无」，
+// 不能把 "0" 当群号去反查，否则单聊撤回必失败。
+func TestDeleteMsgZeroIDsTreatedAsMissing(t *testing.T) {
+	const realMsgID = "ROBOT1.0_DELETE_ZERO_IDS"
+	idmap.StoreMsgContext(realMsgID, "c2c", deleteMsgUserOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{
+			GroupID:   float64(0), // JSON 数字 0 经 UnmarshalJSON 归一为 "0"
+			UserID:    float64(0),
+			MessageID: deleteMsgMessageID(t, realMsgID),
+		},
+		Echo: "del-zero-ids",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.c2cCalls != 1 || api.groupCalls != 0 {
+		t.Fatalf("0 应按缺失处理并走上下文推断的 C2C 撤回: group=%d c2c=%d", api.groupCalls, api.c2cCalls)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-zero-ids")
+}
+
+// TestDeleteMsgContextOverridesExplicitGroup 显式 group_id 与 message_id 上下文冲突时
+// 以上下文为准，避免拿错群号撤错消息。
+func TestDeleteMsgContextOverridesExplicitGroup(t *testing.T) {
+	const (
+		realMsgID  = "ROBOT1.0_DELETE_CONTEXT_OVERRIDE"
+		otherGroup = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	)
+	idmap.StoreMsgContext(realMsgID, "group", deleteMsgGroupOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{
+			GroupID:   otherGroup,
+			MessageID: deleteMsgMessageID(t, realMsgID),
+		},
+		Echo: "del-override",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.groupID != deleteMsgGroupOpenID {
+		t.Errorf("应以 message_id 上下文为准: group_openid=%q, want %q", api.groupID, deleteMsgGroupOpenID)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-override")
+}
+
+// TestDeleteMsgStringOb11WithContext string_ob11=true 时 message_id 就是真实 ID，
+// 上下文反查必须命中，不能错误地走虚拟号解析。
+func TestDeleteMsgStringOb11WithContext(t *testing.T) {
+	orig := deleteMsgGetStringOb11
+	deleteMsgGetStringOb11 = func() bool { return true }
+	defer func() { deleteMsgGetStringOb11 = orig }()
+
+	const realMsgID = "ROBOT1.0_DELETE_STRING_OB11"
+	idmap.StoreMsgContext(realMsgID, "group", deleteMsgGroupOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{MessageID: realMsgID},
+		Echo:   "del-string-ob11",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.groupCalls != 1 || api.messageID != realMsgID {
+		t.Errorf("string_ob11 下应直接用真实 ID 撤回: calls=%d msg=%q", api.groupCalls, api.messageID)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-string-ob11")
+}
+
+// TestDeleteMsgMemoryMsgidWithContext memory_msgid=true 走 echo 内存映射，
+// 反查后的真实 ID 仍应命中会话上下文。
+func TestDeleteMsgMemoryMsgidWithContext(t *testing.T) {
+	orig := deleteMsgGetMemoryMsgid
+	deleteMsgGetMemoryMsgid = func() bool { return true }
+	defer func() { deleteMsgGetMemoryMsgid = orig }()
+
+	const realMsgID = "ROBOT1.0_DELETE_MEMORY_MSGID"
+	virtual, err := echo.StoreCacheInMemory(realMsgID)
+	if err != nil {
+		t.Fatalf("StoreCacheInMemory: %v", err)
+	}
+	idmap.StoreMsgContext(realMsgID, "c2c", deleteMsgUserOpenID)
+	api := &deleteMsgTestAPI{}
+	client := &contractTestClient{}
+
+	raw, err := DeleteMsg(client, api, nil, callapi.ActionMessage{
+		Action: "delete_msg",
+		Params: callapi.ParamsContent{MessageID: strconv.FormatInt(virtual, 10)},
+		Echo:   "del-memory-msgid",
+	})
+	if err != nil {
+		t.Fatalf("DeleteMsg: %v", err)
+	}
+	if api.c2cCalls != 1 || api.messageID != realMsgID {
+		t.Errorf("memory_msgid 下应反查真实 ID 并命中上下文: calls=%d msg=%q", api.c2cCalls, api.messageID)
+	}
+	assertDeleteMsgOK(t, client, raw, "del-memory-msgid")
 }

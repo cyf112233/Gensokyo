@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -601,4 +602,45 @@ func callapiActionMessage(action string, data map[string]interface{}) callapi.Ac
 		params.Menu = v
 	}
 	return callapi.ActionMessage{Action: action, Params: params, Echo: "test-echo"}
+}
+
+// TestSetGroupKickNumericIDsAndInviteHint 数字型 group_id/user_id（JSON 数字直传 interface{}）
+// 必须按整数还原；11253 内邀失败应翻译成可执行提示，而不是裸错误码。
+func TestSetGroupKickNumericIDsAndInviteHint(t *testing.T) {
+	mock := &mockGroupMemberOpenAPI{kickErr: errors.New(`code:403, text:{"message":"应用无接口访问权限","code":11253}`)}
+	client := &groupMemberTestClient{}
+
+	groupVirtual := deleteMsgVirtualID(t, openID32('g'))
+	memberVirtual := deleteMsgVirtualID(t, openID32('u'))
+
+	msg := callapiActionMessage("set_group_kick", map[string]interface{}{
+		"group_id": groupVirtual,
+		"user_id":  memberVirtual,
+	})
+
+	_, err := SetGroupKick(client, nil, mock, msg)
+	if err != nil {
+		t.Fatalf("SetGroupKick 返回错误: %v", err)
+	}
+	if len(mock.kickGroups) != 1 || mock.kickGroups[0] != openID32('g') {
+		t.Fatalf("数字型 group_id 反查失败: %v", mock.kickGroups)
+	}
+	if len(mock.kickReqs) != 1 || len(mock.kickReqs[0].MemberOpenIDs) != 1 || mock.kickReqs[0].MemberOpenIDs[0] != openID32('u') {
+		t.Fatalf("数字型 user_id 反查失败: %+v", mock.kickReqs)
+	}
+	if rc := responseRetCode(t, client.response); rc != 100 {
+		t.Errorf("上游失败应回 retcode=100, got %v", client.response)
+	}
+	if m, _ := client.response["message"].(string); !strings.Contains(m, "11253") || !strings.Contains(m, "内邀") {
+		t.Errorf("message 应带 11253 并说明内邀限制: %v", client.response["message"])
+	}
+}
+
+func mustParseInt(t *testing.T, s string) int64 {
+	t.Helper()
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		t.Fatalf("ParseInt(%s): %v", s, err)
+	}
+	return n
 }

@@ -36,6 +36,10 @@ const (
 	latestMsgBucket    = "latest_by_group_user"
 	latestMsgExpBucket = "latest_expires_at"
 
+	// 真实 message_id → 会话上下文（群/单聊 + OpenID），供 delete_msg 仅凭 message_id 撤回
+	msgCtxBucket    = "msg_context"
+	msgCtxExpBucket = "msg_context_expires_at"
+
 	identityCounterKey   = "current_vuin"
 	msgCounterKey        = "current_msg"
 	migrationMarkerKey   = "legacy_idmap_migrated_v2"
@@ -53,6 +57,13 @@ var (
 	msgDB      *bbolt.DB
 	newDBOnce  sync.Once
 )
+
+// msgContextDB 是 message_id → 会话上下文存储的注入缝：
+// 生产返回进程级 msgDB；单测可替换为临时库，避免依赖 newDBOnce 的进程级状态。
+var msgContextDB = func() *bbolt.DB {
+	initNewDBs()
+	return msgDB
+}
 
 type normalizedIdentity struct {
 	Key      string
@@ -100,6 +111,8 @@ func initNewDBs() {
 			msgExpiresBucket,
 			latestMsgBucket,
 			latestMsgExpBucket,
+			msgCtxBucket,
+			msgCtxExpBucket,
 		} {
 			if err := ensureBucket(msgDB, bucket); err != nil {
 				mylog.Fatalf("Error creating bucket %s in %s: %v", bucket, MsgDBName, err)
@@ -692,6 +705,61 @@ func RetrieveMsgID(virtualID string) (string, error) {
 	return real, nil
 }
 
+// StoreMsgContext 记录真实 message_id 所属会话（kind: "group" / "c2c"）与会话 OpenID。
+// OneBot V11 的 delete_msg 只要求 message_id，官方撤回接口却必须指明群或单聊，
+// 因此入站时留一份反查表；TTL 与 msg_id 缓存一致，过期后由清理协程回收。
+func StoreMsgContext(realMsgID, kind, openID string) {
+	if realMsgID == "" || kind == "" || openID == "" {
+		return
+	}
+	// TTL 下限 300s：官方撤回窗口只有 2 分钟，配置项即便配得更小也不能让上下文提前失效
+	const minMsgContextTTL = 300
+	ttl := config.GetMsgIDTTLSeconds()
+	if ttl < minMsgContextTTL {
+		ttl = minMsgContextTTL
+	}
+	db := msgContextDB()
+	expires := time.Now().Unix() + int64(ttl)
+	key := []byte(realMsgID)
+	if err := db.Update(func(tx *bbolt.Tx) error {
+		if err := tx.Bucket([]byte(msgCtxBucket)).Put(key, []byte(kind+"\x00"+openID)); err != nil {
+			return err
+		}
+		return putInt64(tx.Bucket([]byte(msgCtxExpBucket)), key, expires)
+	}); err != nil {
+		mylog.Printf("[idmap] message context store failed: message_id=%s kind=%s error=%v", realMsgID, kind, err)
+	}
+}
+
+// GetMsgContext 反查真实 message_id 的会话类型与 OpenID；不存在或已过期返回 ok=false。
+func GetMsgContext(realMsgID string) (kind, openID string, ok bool) {
+	if realMsgID == "" {
+		return "", "", false
+	}
+	db := msgContextDB()
+	var raw string
+	err := db.View(func(tx *bbolt.Tx) error {
+		exp := readInt64(tx.Bucket([]byte(msgCtxExpBucket)).Get([]byte(realMsgID)))
+		if exp == 0 || exp < time.Now().Unix() {
+			return ErrKeyNotFound
+		}
+		value := tx.Bucket([]byte(msgCtxBucket)).Get([]byte(realMsgID))
+		if value == nil {
+			return ErrKeyNotFound
+		}
+		raw = string(value)
+		return nil
+	})
+	if err != nil || raw == "" {
+		return "", "", false
+	}
+	parts := strings.SplitN(raw, "\x00", 2)
+	if len(parts) != 2 || parts[1] == "" {
+		return "", "", false
+	}
+	return parts[0], parts[1], true
+}
+
 // StoreLatestMsgID records the latest cloud message for a user in a group.
 func StoreLatestMsgID(groupOpenID, userOpenID, realMsgID string) {
 	if groupOpenID == "" || userOpenID == "" || realMsgID == "" {
@@ -752,6 +820,8 @@ func CleanMsgDB() error {
 			msgExpiresBucket,
 			latestMsgBucket,
 			latestMsgExpBucket,
+			msgCtxBucket,
+			msgCtxExpBucket,
 		} {
 			if err := recreateBucket(tx, bucket); err != nil {
 				return err
@@ -865,6 +935,21 @@ func cleanExpiredMsgIDs() {
 		for _, key := range expiredLatest {
 			_ = latestB.Delete(key)
 			_ = latestExpB.Delete(key)
+		}
+
+		// 清理 message_id → 会话上下文 的过期条目
+		ctxB := tx.Bucket([]byte(msgCtxBucket))
+		ctxExpB := tx.Bucket([]byte(msgCtxExpBucket))
+		var expiredCtx [][]byte
+		_ = ctxExpB.ForEach(func(k, v []byte) error {
+			if exp := readInt64(v); exp > 0 && exp < now {
+				expiredCtx = append(expiredCtx, append([]byte(nil), k...))
+			}
+			return nil
+		})
+		for _, key := range expiredCtx {
+			_ = ctxB.Delete(key)
+			_ = ctxExpB.Delete(key)
 		}
 		if len(expired) > 0 {
 			mylog.Printf("[idmap] msg_id expired cleanup: %d entries", len(expired))

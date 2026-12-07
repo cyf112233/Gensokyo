@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 
 	"github.com/hoshinonyaruko/gensokyo/callapi"
@@ -18,18 +19,18 @@ func init() {
 // params: group_id(虚拟/真实群ID), user_id(单个,可选) 或 user_ids(批量数组,可选), add_blacklist(移出同时拉黑)
 // user_id 与 user_ids 二选一，同时存在时合并去重，超 20 截断并警告。
 func SetGroupKick(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.OpenAPI, message callapi.ActionMessage) (string, error) {
-	groupID, _ := message.Params.GroupID.(string)
+	groupID := actionIDString(message.Params.GroupID)
 
 	// 反查真实 OpenID（32 位原生 OpenID 直接使用）
 	groupOpenID, err := resolveGroupOpenID(groupID)
 	if err != nil {
 		mylog.Printf("set_group_kick: 反查 group_openid 失败: %v", err)
-		return sendActionResult(client, message, "无法反查群 OpenID", 100)
+		return sendActionResult(client, message, fmt.Sprintf("无法反查群 OpenID: %v", err), 100)
 	}
 
 	// 收集成员：user_id（单个）+ user_ids（批量），合并去重保序、截断
 	var virtualIDs []string
-	if uid, ok := message.Params.UserID.(string); ok && uid != "" {
+	if uid := actionIDString(message.Params.UserID); uid != "" {
 		virtualIDs = append(virtualIDs, uid)
 	}
 	virtualIDs = append(virtualIDs, message.Params.UserIDs...)
@@ -67,7 +68,7 @@ func SetGroupKick(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.Open
 	resp, err := apiv2.BatchRemoveMembers(context.TODO(), groupOpenID, req)
 	if err != nil {
 		mylog.Printf("set_group_kick: 批量移出失败: %v", err)
-		return sendActionResult(client, message, err.Error(), 100)
+		return sendActionResult(client, message, withUpstreamHint(err, "移出成员"), 100)
 	}
 
 	failOpenids := resp.AddToMemberBlacklistFailOpenids

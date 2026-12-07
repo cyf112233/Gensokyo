@@ -177,6 +177,8 @@ func (p *Processors) ProcessGroupMessage(data *dto.WSGroupATMessageData) error {
 	}
 	// 记录该群该用户最新一条消息的 real msg_id（用于 delete_group_msg 撤回）
 	idmap.StoreLatestMsgID(data.GroupID, data.Author.ID, data.ID)
+	// 记录 message_id 所属会话，供 delete_msg 仅凭 message_id 撤回（OneBot 标准用法）
+	idmap.StoreMsgContext(data.ID, "group", data.GroupID)
 
 	if config.GetAutoBind() {
 		if len(data.Attachments) > 0 && data.Attachments[0].URL != "" {

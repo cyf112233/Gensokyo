@@ -17,10 +17,20 @@ func init() {
 	callapi.RegisterHandler("delete_msg", DeleteMsg)
 }
 
+// 配置读取的注入缝：与 delete_group_msg.go 的做法一致，
+// 让单测能覆盖 string_ob11 / memory_msgid 的不同组合而不改全局配置单例。
+var (
+	deleteMsgGetStringOb11  = config.GetStringOb11
+	deleteMsgGetMemoryMsgid = config.GetMemoryMsgid
+)
+
 // DeleteMsg 撤回群消息或 C2C 消息。
 //
-// group_id / user_id 至少提供其一：给 group_id 走群撤回，只给 user_id 走 C2C 撤回。
-// 两者皆缺属参数错误（1400）；上游撤回失败回 1500 并带真实错误——撤回失败不再回 retcode:0。
+// 与 OneBot V11 一致，message_id 是唯一必填参数：group_id / user_id 缺省时，
+// 按入站时记录的 message_id → 会话上下文自动推断（见 idmap.StoreMsgContext）。
+// 显式提供 group_id 走群撤回，只提供 user_id 走 C2C 撤回；两者都给时以群为准。
+// message_id 无法反查且不在会话缓存内属参数错误（1400）；上游撤回失败回 1500
+// 并带官方错误码释义——撤回失败不再回 retcode:0。
 func DeleteMsg(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.OpenAPI, message callapi.ActionMessage) (string, error) {
 	// message_id 为外部输入，缺失或类型不符时无法定位消息，直接返回错误
 	msgID, ok := message.Params.MessageID.(string)
@@ -31,16 +41,19 @@ func DeleteMsg(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.OpenAPI
 
 	groupID := actionIDString(message.Params.GroupID)
 	userID := actionIDString(message.Params.UserID)
-	// 两者皆缺无法定位撤回目标：什么也不做却回 retcode:0 会让调用方以为消息已撤回
-	if groupID == "" && userID == "" {
-		mylog.Printf("delete_msg: group_id 与 user_id 均缺失，无法定位撤回目标: message_id=%s", msgID)
-		return sendActionResult(client, message, "delete_msg 需要 group_id 或 user_id", sendParamRetCode)
+	// OneBot 客户端常用 0 表示「无」；callapi 会把数字 0 归一成字符串 "0"，
+	// 若不按缺失处理就会拿 "0" 去反查群，导致标准单聊撤回失败。
+	if groupID == "0" {
+		groupID = ""
+	}
+	if userID == "0" {
+		userID = ""
 	}
 
 	// 虚拟 message_id → 真实 ID（string_ob11 模式下原样使用）
 	realMsgID := msgID
-	if !config.GetStringOb11() {
-		if config.GetMemoryMsgid() {
+	if !deleteMsgGetStringOb11() {
+		if deleteMsgGetMemoryMsgid() {
 			realMsgID, _ = echo.GetCacheIDFromMemoryByRowID(msgID)
 		} else {
 			var err error
@@ -49,6 +62,45 @@ func DeleteMsg(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.OpenAPI
 				mylog.Printf("delete_msg: message_id 反查真实 ID 失败: %v", err)
 			}
 		}
+		// 纯数字必为虚拟号，反查失败就无法定位消息；非数字视为上游原始 ID，原样使用
+		if realMsgID == "" {
+			if isNumericID(msgID) {
+				mylog.Printf("delete_msg: 虚拟 message_id=%s 无法反查真实 ID", msgID)
+				return sendActionResult(client, message, "message_id 无法反查，可能已过期（官方仅允许 2 分钟内撤回）", sendParamRetCode)
+			}
+			realMsgID = msgID
+		}
+	}
+
+	// 入站时记录的会话上下文优先：显式参数与上下文冲突时以上下文为准，
+	// 避免拿群号去撤单聊消息（误撤他人消息）。
+	if kind, openID, found := idmap.GetMsgContext(realMsgID); found {
+		switch kind {
+		case "group":
+			if userID != "" {
+				mylog.Printf("delete_msg: message_id=%s 属于群聊，忽略显式 user_id=%s", realMsgID, userID)
+			}
+			groupID, userID = openID, ""
+		case "c2c":
+			if groupID != "" {
+				mylog.Printf("delete_msg: message_id=%s 属于单聊，忽略显式 group_id=%s", realMsgID, groupID)
+			}
+			userID, groupID = openID, ""
+		default:
+			mylog.Printf("delete_msg: message_id=%s 的会话类型无法识别: %s", realMsgID, kind)
+			return sendActionResult(client, message, "message_id 对应的会话类型无法识别", sendParamRetCode)
+		}
+		mylog.Printf("delete_msg: 由 message_id 确定会话 kind=%s openid=%s", kind, openID)
+	}
+
+	if groupID == "" && userID == "" {
+		mylog.Printf("delete_msg: group_id/user_id 均缺失且无法由 message_id=%s 推断会话", realMsgID)
+		hint := "delete_msg 需要 group_id 或 user_id（该 message_id 不在可撤回缓存内，无法推断会话）"
+		if config.GetLotusValue() {
+			// 会话上下文目前只写本地 idmap；Lotus 多实例下请求可能落到非入站实例
+			hint += "；Lotus 多实例请显式传 group_id/user_id"
+		}
+		return sendActionResult(client, message, hint, sendParamRetCode)
 	}
 
 	var retractErr error
@@ -76,8 +128,8 @@ func DeleteMsg(client callapi.Client, api openapi.OpenAPI, apiv2 openapi.OpenAPI
 	}
 
 	if retractErr != nil {
-		// 撤回失败的 message 带上上游真实错误；sendFailureMessage 的「审核中可能已发出」提示只适用于发送，不追加
-		return sendActionResult(client, message, retractErr.Error(), sendFailRetCode)
+		// 撤回失败带官方错误码释义；sendFailureMessage 的「审核中可能已发出」提示只适用于发送，不追加
+		return sendActionResult(client, message, withUpstreamHint(retractErr, "撤回"), sendFailRetCode)
 	}
 
 	mylog.Printf("delete_msg 撤回成功: group_id=%s user_id=%s message_id=%s", groupID, userID, realMsgID)
