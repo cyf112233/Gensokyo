@@ -62,9 +62,9 @@ func TestCanSendChecks(t *testing.T) {
 	}
 }
 
-// TestUnsupportedActionsCount 锁定补齐范围：27 个明确失败 + 2 个检查接口 = 29 个缺口。
+// TestUnsupportedActionsCount 锁定补齐范围：19 个明确失败（官方确无能力）。
 func TestUnsupportedActionsCount(t *testing.T) {
-	if len(unsupportedActions) != 27 {
-		t.Errorf("unsupportedActions 数量: got %d, want 27", len(unsupportedActions))
+	if len(unsupportedActions) != 19 {
+		t.Errorf("unsupportedActions 数量: got %d, want 19", len(unsupportedActions))
 	}
 }

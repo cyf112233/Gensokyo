@@ -32,9 +32,26 @@
 | `.handle_quick_operation_async` | handle_quick_operation_async.go | `-` | OneBot 快速操作的 async action 名称。 |
 | `mark_msg_as_read` | mark_msg_as_read.go | `-` | 标记消息已读：官方无已读上报接口，空实现仅回执 ok。 |
 
-### 官方不支持能力的明确失败回执（接口补齐）
+### 接口补齐：真实实现与明确失败回执
 
-OneBot V11 标准与 README 声明的扩展 API 中，有一批 action 官方 QQ 机器人根本不提供对应能力（此前未注册 handler，调用落到 `1404 未知 action`）。现统一注册并返回明确失败回执：`retcode:100` / `status:"failed"` / `data:null` / `message` 说明官方为何无法实现（与 `set_group_card` 同口径，不伪造成功）。
+OneBot V11 标准与 README 声明的扩展 API 中，有一批 action 此前未注册 handler、调用落到 `1404 未知 action`。现全部注册，并按官方能力分为两类（均见 `handlers/standard_api_completeness.go` 与 `handlers/standard_api_realtime.go`）：
+
+#### 可真实落地的接口（返回真实数据）
+
+| Action | 实现方式 |
+|--------|----------|
+| `get_stranger_info` | 桥接官方 `GET /v2/users/{openid}/info`，返回真实 nickname；官方无 sex/age，回 `"unknown"`/0 |
+| `get_group_system_msg` | 桥接官方入群申请列表，`join_group_list` 填真实申请；官方无邀请列表，`joined_group_list` 回空数组 |
+| `get_image` | `file` 参数传官方图片 URL，下载后转 base64 真实返回；支持 `base64://` 前缀 |
+| `get_record` | `file` 参数传官方语音 URL（SILK），下载后转 base64 真实返回 |
+| `clean_cache` | 真实清理 idmap 消息 ID 缓存（`idmap.CleanMsgDB`） |
+| `get_cookies` / `get_csrf_token` / `get_credentials` | 返回官方真实 `access_token`；官方用 token 鉴权而非 Cookie/CSRF，回执 `message` 说明语义差异 |
+
+`can_send_image` / `can_send_record` 官方确实支持，如实回 `data:{"yes":true}`。
+
+#### 官方确无对应能力的接口（明确失败回执）
+
+按项目「假数据诚实化」原则，统一回 `retcode:100` / `status:"failed"` / `data:null` / `message` 说明原因（与 `set_group_card` 同口径），不伪造成功、不让客户端空等。
 
 | Action | 官方能力缺失说明 |
 |--------|------------------|
@@ -47,19 +64,12 @@ OneBot V11 标准与 README 声明的扩展 API 中，有一批 action 官方 QQ
 | `set_group_leave` | 官方无机器人主动退群/解散群接口 |
 | `set_group_special_title` | 官方无专属头衔接口 |
 | `set_friend_add_request` | 官方无处理好友申请接口 |
-| `get_stranger_info` | 官方无陌生人信息查询接口（已知 openid 可用 `get_user_info`） |
 | `get_group_honor_info` | 官方无群荣誉查询接口 |
-| `get_cookies` / `get_csrf_token` / `get_credentials` | 官方用 access_token 鉴权，不提供 Cookies/CSRF 凭证 |
-| `get_record` / `get_image` | 官方语音/图片以 URL 下发，不提供本地文件 |
 | `set_restart` | Gensokyo 不自行退出进程，重启交由外部进程管理器 |
-| `clean_cache` | 缓存按配置自动管理，无需手动清理 |
 | `set_group_portrait` | 官方无设置群头像接口 |
-| `.get_word_slices` | 官方无中文分词接口 |
-| `.ocr_image` | 官方无图片 OCR 接口 |
-| `get_group_system_msg` | 官方无群系统消息接口（入群申请用 `get_group_join_request_list`） |
+| `.get_word_slices` | 官方无中文分词接口（需外部依赖，暂不引入） |
+| `.ocr_image` | 官方无图片 OCR 接口（需外部依赖，暂不引入） |
 | `get_group_file_system_info` / `get_group_root_files` / `get_group_files_by_folder` / `get_group_file_url` | 官方无群文件系统/文件列表/下载链接接口 |
-
-另有官方确实支持的能力如实回成功：`can_send_image` / `can_send_record` 返回 `data:{"yes":true}`。
 
 > **HTTP API 通用分发：** 正向 HTTP API 现在把任意 `/<action>` 路径按 action 名分发到 handler（GET 取 query、POST 取 JSON/表单、echo 顶层透传），因此以上补齐的 action 以及其它已注册 action 均可经 HTTP 调用；此前未硬编码的路径返回 404 的问题一并消除。
 

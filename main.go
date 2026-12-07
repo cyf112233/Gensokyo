@@ -192,6 +192,10 @@ func main() {
 			log.Fatalln(err)
 		}
 
+		// 注入真实 access_token 访问器，供 get_cookies / get_csrf_token / get_credentials 使用。
+		// token 对象在后台自动刷新，回调取值永远是当前有效值。
+		handlers.BotAccessToken = token.GetAccessToken
+
 		//读取intent
 		if len(conf.Settings.TextIntent) == 0 {
 			// 如果 TextIntent 数组为空，抛出错误

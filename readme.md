@@ -226,7 +226,7 @@ Gensokyo 是一款兼容 [OneBot V11](https://github.com/botuniverse/onebot-11) 
 | /set_restart | [重启 Gensokyo] |
 | /.handle_quick_operation | [对事件执行快速操作]   |
 
-> **接口完整性**：上表及下方扩展表中的全部 action 均已注册并可达（WS 与正向 HTTP API 通用 `/<action>` 分发），不再有 `1404 未知 action`。其中官方 QQ 机器人不提供对应能力的接口（如 `set_group_name`、`set_group_admin`、`get_stranger_info`、`get_msg`、`get_cookies` 等）会返回明确失败回执 `retcode:100` + 原因说明，而非伪造成功；`can_send_image` / `can_send_record` 如实回 `{"yes":true}`。详见 [API 介绍](./docs/api/api介绍.md)。
+> **接口完整性**：上表及下方扩展表中的全部 action 均已注册并可达（WS 与正向 HTTP API 通用 `/<action>` 分发），不再有 `1404 未知 action`。其中可真实落地的接口返回真实数据：`get_stranger_info`（官方用户信息）、`get_group_system_msg`（入群申请）、`get_image` / `get_record`（下载官方 URL 转 base64）、`clean_cache`（清理消息缓存）、`get_cookies` / `get_csrf_token` / `get_credentials`（官方真实 `access_token`）、`can_send_image` / `can_send_record`（`{"yes":true}`）。官方确无对应能力的接口（如 `set_group_name`、`set_group_admin`、`get_msg`、`set_restart` 等）返回明确失败回执 `retcode:100` + 原因说明。详见 [API 介绍](./docs/api/api介绍.md)。
 
 
 #### 拓展 API 及与 OneBot 标准有略微差异的 API
