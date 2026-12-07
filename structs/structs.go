@@ -39,6 +39,7 @@ type Settings struct {
 	MsgIDTTLSeconds                          int    `yaml:"msgid_ttl_seconds"`
 	//gensokyo互联类
 	Server_dir            string `yaml:"server_dir"`
+	PublicURL             string `yaml:"public_url"`
 	Port                  string `yaml:"port"`
 	BackupPort            string `yaml:"backup_port"`
 	Lotus                 bool   `yaml:"lotus"`

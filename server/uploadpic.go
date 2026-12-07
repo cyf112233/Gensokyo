@@ -114,6 +114,12 @@ func UploadBase64ImageHandler(rateLimiter *RateLimiter) gin.HandlerFunc {
 			mylog.Println("File already exists, skipping save.")
 		}
 
+		if u := publicChannelTempURL(fileName); u != "" {
+			// 配置了 public_url（cloudflared/反代场景）：本地只监听端口，对外地址由隧道提供 https
+			c.JSON(http.StatusOK, gin.H{"url": u})
+			return
+		}
+
 		var serverPort string
 		serverAddress := config.GetServer_dir()
 		frpport := config.GetFrpPort()
@@ -135,7 +141,9 @@ func UploadBase64ImageHandler(rateLimiter *RateLimiter) gin.HandlerFunc {
 		stun, err := idmap.ReadConfigv2("stun", "addr")
 		var imageURL string
 		if err == nil && stun != "" {
-			imageURL = fmt.Sprintf("http://%s/channel_temp/%s", stun, fileName)
+			// stun 公网地址同样遵循 SSL 配置：官方富媒体/图床 URL 要求 HTTPS 时
+			// （force_ssl=true 或 443 端口），不能再硬编码 http，否则官方拉取被拒。
+			imageURL = fmt.Sprintf("%s://%s/channel_temp/%s", protocol, stun, fileName)
 		} else {
 			imageURL = fmt.Sprintf("%s://%s:%s/channel_temp/%s", protocol, serverAddress, serverPort, fileName)
 		}
@@ -181,7 +189,6 @@ func UploadBase64ImageHandlerV2(rateLimiter *RateLimiter, apiv2 openapi.OpenAPI)
 	}
 }
 
-
 // 闭包,网页后端,语音床逻辑,基于gin和www静态文件的简易语音床
 func UploadBase64RecordHandler(rateLimiter *RateLimiter) gin.HandlerFunc {
 	return func(c *gin.Context) {
@@ -222,6 +229,12 @@ func UploadBase64RecordHandler(rateLimiter *RateLimiter) gin.HandlerFunc {
 			}
 		} else {
 			mylog.Println("File already exists, skipping save.")
+		}
+
+		if u := publicChannelTempURL(fileName); u != "" {
+			// 配置了 public_url（cloudflared/反代场景）：本地只监听端口，对外地址由隧道提供 https
+			c.JSON(http.StatusOK, gin.H{"url": u})
+			return
 		}
 
 		serverAddress := config.GetServer_dir()
@@ -310,6 +323,19 @@ func getFileExtensionFromImageFormat(format string) string {
 func getFileMd5(base64file []byte) string {
 	md5Hash := md5.Sum(base64file)
 	return hex.EncodeToString(md5Hash[:])
+}
+
+// publicChannelTempURL 当配置了 public_url 时，用其拼接 channel_temp 下的公网访问地址。
+// public_url 语义：对外可访问的基础地址（含协议），如 https://xxx.trycloudflare.com。
+// 用于 cloudflared / 反向代理场景——本地 httpserver 仅按 port 监听（明文），
+// 对外由隧道终结 SSL 并提供 https 地址；此时 server_dir:port 拼出来的地址官方拉不到。
+// public_url 留空时返回 ""，调用方回退到原有 server_dir:port 逻辑，行为不变。
+func publicChannelTempURL(fileName string) string {
+	base := strings.TrimRight(config.GetPublicURL(), "/")
+	if base == "" {
+		return ""
+	}
+	return base + "/channel_temp/" + fileName
 }
 
 func HandleIpupdate(c *gin.Context) {

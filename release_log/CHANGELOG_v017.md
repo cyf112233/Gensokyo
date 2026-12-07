@@ -6,6 +6,15 @@
 
 ## ✨ 新功能 / 变更
 
+### 图床对外地址解耦：新增 public_url（cloudflared / 反代场景）
+
+- **修改**：`structs/structs.go` / `config/config.go` / `template/config_template.go` 新增配置 `public_url`（含协议的基础地址，如 `https://xxx.trycloudflare.com`），并新增 `config.GetPublicURL()`。
+- **修改**：`server/uploadpic.go` 图片、语音两个 handler 在 `public_url` 非空时，用 `publicChannelTempURL` 返回 `public_url + /channel_temp/<file>`，与本地监听端口解耦；留空完全回退旧逻辑。
+- **修改**：`images/upload_api.go` 的 `originalUploadBehavior` / `originalUploadBehaviorRecord` 在 `public_url` 非空时不再要求 `server_dir` 为公网地址（回环 `127.0.0.1:port` 照常）。
+- **影响**：解决 cloudflared / 反向代理下「`force_ssl` 一开本地 TLS 挂、不开 URL 是 http」的死结——本地仅按 `port` 明文监听，对外由隧道提供 https 地址，官方可正常拉取媒体。
+- **配置**：老 `config.yml` 经 `ensureConfigComplete` 自动补 `public_url: ""`，不配置则行为不变。
+- **测试**：新增 `server/uploadpic_public_url_test.go`（拼装配置/尾斜杠/留空 + 图片/语音 handler 不再输出本地端口或 http 明文）；`go build ./...` / `go vet ./...` / `go test ./server/ ./images/ ./config/` 全通过。
+
 ### 接口补齐升级：8 个接口由「明确失败」改为真实实现
 
 在上一批补齐基础上，重新核对官方 API 全集（`bot.qq.com/wiki/develop/api-v2/autogen/`）与项目已有能力，发现 8 个接口此前被误判为「官方不支持」。现改为真实落地：

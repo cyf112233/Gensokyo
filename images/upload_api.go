@@ -271,7 +271,7 @@ func originalUploadBehavior(base64Image string) (string, error) {
 	// 原有的UploadBase64ImageToServer函数的实现
 	protocol := "http"
 	serverPort := config.GetPortValue()
-	if serverPort == "443" ||config.GetForceSsl(){
+	if serverPort == "443" || config.GetForceSsl() {
 		protocol = "https"
 	}
 
@@ -288,12 +288,14 @@ func originalUploadBehavior(base64Image string) (string, error) {
 	}
 
 	serverDir := config.GetServer_dir()
-	if serverPort == "443" ||config.GetForceSsl(){
+	if serverPort == "443" || config.GetForceSsl() {
 		protocol = "http"
 		serverPort = config.GetHttpPortAfterSsl()
 	}
 
-	if isPublicAddress(serverDir) {
+	// 配置了 public_url（cloudflared/反代场景）时，对外地址由隧道提供，
+	// server_dir 无需是公网地址；回环上传到本地 127.0.0.1:port 即可。
+	if config.GetPublicURL() != "" || isPublicAddress(serverDir) {
 		url := fmt.Sprintf("%s://127.0.0.1:%s/uploadpic", protocol, serverPort)
 
 		resp, err := postImageToServer(base64Image, url)
@@ -310,7 +312,7 @@ func originalUploadBehaviorRecord(base64Image string) (string, error) {
 	// 根据serverPort确定协议
 	protocol := "http"
 	serverPort := config.GetPortValue()
-	if serverPort == "443" ||config.GetForceSsl(){
+	if serverPort == "443" || config.GetForceSsl() {
 		protocol = "https"
 	}
 
@@ -327,12 +329,14 @@ func originalUploadBehaviorRecord(base64Image string) (string, error) {
 
 	serverDir := config.GetServer_dir()
 	// 当端口是443时，使用HTTP和444端口
-	if serverPort == "443" ||config.GetForceSsl(){
+	if serverPort == "443" || config.GetForceSsl() {
 		protocol = "http"
 		serverPort = config.GetHttpPortAfterSsl()
 	}
 
-	if isPublicAddress(serverDir) {
+	// 配置了 public_url（cloudflared/反代场景）时，对外地址由隧道提供，
+	// server_dir 无需是公网地址；回环上传到本地 127.0.0.1:port 即可。
+	if config.GetPublicURL() != "" || isPublicAddress(serverDir) {
 		url := fmt.Sprintf("%s://127.0.0.1:%s/uploadrecord", protocol, serverPort)
 
 		resp, err := postRecordToServer(base64Image, url)

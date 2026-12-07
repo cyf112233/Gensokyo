@@ -402,6 +402,7 @@ settings:
 
   #── Gensokyo 互联 ──────────────────────────────────
   server_dir: "your_server_ip"        # 图床/互联地址
+  public_url: ""                      # 对外访问基础地址(含协议,如 https://xxx.trycloudflare.com)。配置后媒体URL用它拼接,本地仅按port监听;留空保持旧行为。适用于 cloudflared/反向代理
   port: "15630"                       # HTTP 服务端口
   lotus: false                        # Lotus 互联模式
 

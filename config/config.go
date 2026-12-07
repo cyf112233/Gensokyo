@@ -891,6 +891,20 @@ func GetServer_dir() string {
 	return instance.Settings.Server_dir
 }
 
+// GetPublicURL 返回对外访问的基础地址（含协议，如 https://xxx.trycloudflare.com）。
+// 配置后，图床/语音等媒体 URL 优先用它拼接，与本地监听端口解耦；
+// 留空时保持旧行为（用 server_dir:port 按 force_ssl/443 判断协议）。
+// 适用于 cloudflared/反代场景：本地 httpserver 只监听端口，对外由隧道提供 https。
+func GetPublicURL() string {
+	mu.RLock()
+	defer mu.RUnlock()
+
+	if instance == nil {
+		return ""
+	}
+	return instance.Settings.PublicURL
+}
+
 // 获取DevBotid
 func GetDevBotid() string {
 	mu.RLock()
