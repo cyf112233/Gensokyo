@@ -25,25 +25,25 @@ type WebSocketServerClient struct {
 }
 
 var upgrader = websocket.Upgrader{
-  CheckOrigin: func(r *http.Request) bool {
-   // 默认仅允许本地回环地址和配置的 server_dir 域名
-   origin := r.Header.Get("Origin")
-   if origin == "" {
-    return true // 无 Origin 头时放行（兼容非浏览器客户端）
-   }
-   // 允许本地回环
-   if strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
-    return true
-   }
-   // 允许配置的 server_dir
-   serverDir := config.GetServer_dir()
-   if serverDir != "" && (strings.Contains(origin, serverDir) || strings.HasPrefix(origin, "https://"+serverDir) || strings.HasPrefix(origin, "http://"+serverDir)) {
-    return true
-   }
-   mylog.Printf("WebSocket Origin 校验失败: %s", origin)
-   return false
-  },
- }
+	CheckOrigin: func(r *http.Request) bool {
+		// 默认仅允许本地回环地址和配置的 server_dir 域名
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			return true // 无 Origin 头时放行（兼容非浏览器客户端）
+		}
+		// 允许本地回环
+		if strings.HasPrefix(origin, "http://127.0.0.1") || strings.HasPrefix(origin, "http://localhost") {
+			return true
+		}
+		// 允许配置的 server_dir
+		serverDir := config.GetServer_dir()
+		if serverDir != "" && (strings.Contains(origin, serverDir) || strings.HasPrefix(origin, "https://"+serverDir) || strings.HasPrefix(origin, "http://"+serverDir)) {
+			return true
+		}
+		mylog.Printf("WebSocket Origin 校验失败: %s", origin)
+		return false
+	},
+}
 
 // 确保WebSocketServerClient实现了interfaces.WebSocketServerClienter接口
 var _ callapi.WebSocketServerClienter = &WebSocketServerClient{}
@@ -108,8 +108,8 @@ func wsHandler(api openapi.OpenAPI, apiV2 openapi.OpenAPI, p *Processor.Processo
 		API:   api,
 		APIv2: apiV2,
 	}
-	// 将此客户端添加到Processor的WsServerClients列表中
-	p.WsServerClients = append(p.WsServerClients, client)
+	// 将此客户端添加到Processor的WsServerClients列表中（并发安全：多客户端可同时建连）
+	p.AddWsServerClient(client)
 
 	// 获取botID
 
@@ -135,13 +135,8 @@ func wsHandler(api openapi.OpenAPI, apiV2 openapi.OpenAPI, p *Processor.Processo
 
 	// 在defer语句之前运行
 	defer func() {
-		// 移除客户端从WsServerClients
-		for i, wsClient := range p.WsServerClients {
-			if wsClient == client {
-				p.WsServerClients = append(p.WsServerClients[:i], p.WsServerClients[i+1:]...)
-				break
-			}
-		}
+		// 移除客户端从WsServerClients（并发安全：与广播遍历/其他连接增删互斥）
+		p.RemoveWsServerClient(client)
 	}()
 	//退出时候的清理
 	defer conn.Close()

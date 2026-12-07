@@ -43,6 +43,45 @@ type Processors struct {
 	Settings        *structs.Settings                 // 使用指针
 	Wsclient        []*wsclient.WebSocketClient       // 指针的切片
 	WsServerClients []callapi.WebSocketServerClienter //ws server被连接的客户端
+
+	// wsServerClientsMu 保护 WsServerClients 的增删与遍历。
+	// 正向 WS 允许多个 OneBot 客户端并发连接：建连 append、断连 remove 与广播遍历
+	// 发生在不同的 goroutine，裸 slice 读写会触发 data race 甚至漏发/越界。
+	wsServerClientsMu sync.RWMutex
+}
+
+// AddWsServerClient 注册一个正向 WS 客户端（并发安全）。
+func (p *Processors) AddWsServerClient(client callapi.WebSocketServerClienter) {
+	p.wsServerClientsMu.Lock()
+	p.WsServerClients = append(p.WsServerClients, client)
+	p.wsServerClientsMu.Unlock()
+}
+
+// RemoveWsServerClient 注销一个正向 WS 客户端（并发安全）。
+func (p *Processors) RemoveWsServerClient(client callapi.WebSocketServerClienter) {
+	p.wsServerClientsMu.Lock()
+	defer p.wsServerClientsMu.Unlock()
+	for i, wsClient := range p.WsServerClients {
+		if wsClient == client {
+			p.WsServerClients = append(p.WsServerClients[:i], p.WsServerClients[i+1:]...)
+			return
+		}
+	}
+}
+
+// SnapshotWsServerClients 返回当前正向 WS 客户端的浅拷贝，供遍历/广播使用，
+// 使遍历期间其他 goroutine 的增删不影响本次迭代。
+func (p *Processors) SnapshotWsServerClients() []callapi.WebSocketServerClienter {
+	p.wsServerClientsMu.RLock()
+	defer p.wsServerClientsMu.RUnlock()
+	return append([]callapi.WebSocketServerClienter(nil), p.WsServerClients...)
+}
+
+// WsServerClientCount 返回当前正向 WS 客户端数量（并发安全）。
+func (p *Processors) WsServerClientCount() int {
+	p.wsServerClientsMu.RLock()
+	defer p.wsServerClientsMu.RUnlock()
+	return len(p.WsServerClients)
 }
 
 // cqAtCleanRe 清理正文中的 [CQ:at,qq=数字]（包级预编译，修 M7）
@@ -66,63 +105,63 @@ type Sender struct {
 
 // 群信息事件
 type OnebotGroupMessage struct {
-	RawMessage      string      `json:"raw_message"`
-	MessageID       int         `json:"message_id"`
-	GroupID         int64       `json:"group_id"` // Can be either string or int depending on p.Settings.CompleteFields
-	MessageType     string      `json:"message_type"`
-	PostType        string      `json:"post_type"`
-	SelfID          int64       `json:"self_id"` // Can be either string or int
-	Sender          Sender      `json:"sender"`
-	SubType         string      `json:"sub_type"`
-	Time            int64       `json:"time"`
-	Avatar          string      `json:"avatar,omitempty"`
-	Echo            string      `json:"echo,omitempty"`
-	Message         interface{} `json:"message"` // For array format
-	MessageSeq      int         `json:"message_seq"`
-	Font            int         `json:"font"`
-	UserID          int64       `json:"user_id"`
-		ToMe            bool        `json:"to_me,omitempty"`              //消息是否@了机器人
-		RealMessageType string      `json:"real_message_type,omitempty"`  //当前信息的真实类型 group group_private guild guild_private
-		RealUserID      string      `json:"real_user_id,omitempty"`       //当前真实uid
-		RealGroupID     string      `json:"real_group_id,omitempty"`      //当前真实gid
-		IsBindedGroupId bool        `json:"is_binded_group_id,omitempty"` //当前群号是否是binded后的
-		   IsBindedUserId  bool        `json:"is_binded_user_id,omitempty"`  //当前用户号号是否是binded后的
-		UnionGroupOpenID string     `json:"union_group_openid,omitempty"`  //跨应用群标识
-		   IsFullGroupMessage bool    `json:"is_full_group_message,omitempty"` //消息是否来自全量（非@）群聊
-		  }
+	RawMessage         string      `json:"raw_message"`
+	MessageID          int         `json:"message_id"`
+	GroupID            int64       `json:"group_id"` // Can be either string or int depending on p.Settings.CompleteFields
+	MessageType        string      `json:"message_type"`
+	PostType           string      `json:"post_type"`
+	SelfID             int64       `json:"self_id"` // Can be either string or int
+	Sender             Sender      `json:"sender"`
+	SubType            string      `json:"sub_type"`
+	Time               int64       `json:"time"`
+	Avatar             string      `json:"avatar,omitempty"`
+	Echo               string      `json:"echo,omitempty"`
+	Message            interface{} `json:"message"` // For array format
+	MessageSeq         int         `json:"message_seq"`
+	Font               int         `json:"font"`
+	UserID             int64       `json:"user_id"`
+	ToMe               bool        `json:"to_me,omitempty"`                 //消息是否@了机器人
+	RealMessageType    string      `json:"real_message_type,omitempty"`     //当前信息的真实类型 group group_private guild guild_private
+	RealUserID         string      `json:"real_user_id,omitempty"`          //当前真实uid
+	RealGroupID        string      `json:"real_group_id,omitempty"`         //当前真实gid
+	IsBindedGroupId    bool        `json:"is_binded_group_id,omitempty"`    //当前群号是否是binded后的
+	IsBindedUserId     bool        `json:"is_binded_user_id,omitempty"`     //当前用户号号是否是binded后的
+	UnionGroupOpenID   string      `json:"union_group_openid,omitempty"`    //跨应用群标识
+	IsFullGroupMessage bool        `json:"is_full_group_message,omitempty"` //消息是否来自全量（非@）群聊
+}
 
-		 type OnebotGroupMessageS struct {
-		RawMessage      string      `json:"raw_message"`
-		MessageID       string      `json:"message_id"`
-		GroupID         string      `json:"group_id"` // Can be either string or int depending on p.Settings.CompleteFields
-		MessageType     string      `json:"message_type"`
-		PostType        string      `json:"post_type"`
-		SelfID          int64       `json:"self_id"` // Can be either string or int
-		Sender          Sender      `json:"sender"`
-		SubType         string      `json:"sub_type"`
-		Time            int64       `json:"time"`
-		Avatar          string      `json:"avatar,omitempty"`
-		Echo            string      `json:"echo,omitempty"`
-		Message         interface{} `json:"message"` // For array format
-		MessageSeq      int         `json:"message_seq"`
-		Font            int         `json:"font"`
-		UserID          string      `json:"user_id"`
-		ToMe            bool        `json:"to_me,omitempty"`              //消息是否@了机器人
-		RealMessageType string      `json:"real_message_type,omitempty"`  //当前信息的真实类型 group group_private guild guild_private
-		RealUserID      string      `json:"real_user_id,omitempty"`       //当前真实uid
-		RealGroupID     string      `json:"real_group_id,omitempty"`      //当前真实gid
-		IsBindedGroupId bool        `json:"is_binded_group_id,omitempty"` //当前群号是否是binded后的
-		IsBindedUserId  bool        `json:"is_binded_user_id,omitempty"`  //当前用户号号是否是binded后的
-		   Platform        string      `json:"platform"`                     //平台类型
-		UnionGroupOpenID string     `json:"union_group_openid,omitempty"`  //跨应用群标识
-		   IsFullGroupMessage bool    `json:"is_full_group_message,omitempty"` //消息是否来自全量（非@）群聊
-		  }
+type OnebotGroupMessageS struct {
+	RawMessage         string      `json:"raw_message"`
+	MessageID          string      `json:"message_id"`
+	GroupID            string      `json:"group_id"` // Can be either string or int depending on p.Settings.CompleteFields
+	MessageType        string      `json:"message_type"`
+	PostType           string      `json:"post_type"`
+	SelfID             int64       `json:"self_id"` // Can be either string or int
+	Sender             Sender      `json:"sender"`
+	SubType            string      `json:"sub_type"`
+	Time               int64       `json:"time"`
+	Avatar             string      `json:"avatar,omitempty"`
+	Echo               string      `json:"echo,omitempty"`
+	Message            interface{} `json:"message"` // For array format
+	MessageSeq         int         `json:"message_seq"`
+	Font               int         `json:"font"`
+	UserID             string      `json:"user_id"`
+	ToMe               bool        `json:"to_me,omitempty"`                 //消息是否@了机器人
+	RealMessageType    string      `json:"real_message_type,omitempty"`     //当前信息的真实类型 group group_private guild guild_private
+	RealUserID         string      `json:"real_user_id,omitempty"`          //当前真实uid
+	RealGroupID        string      `json:"real_group_id,omitempty"`         //当前真实gid
+	IsBindedGroupId    bool        `json:"is_binded_group_id,omitempty"`    //当前群号是否是binded后的
+	IsBindedUserId     bool        `json:"is_binded_user_id,omitempty"`     //当前用户号号是否是binded后的
+	Platform           string      `json:"platform"`                        //平台类型
+	UnionGroupOpenID   string      `json:"union_group_openid,omitempty"`    //跨应用群标识
+	IsFullGroupMessage bool        `json:"is_full_group_message,omitempty"` //消息是否来自全量（非@）群聊
+}
 
 // 私聊信息事件
 type OnebotPrivateMessage struct {
-		RawMessage      string        `json:"raw_message"`
-		MessageID       int           `json:"message_id"` // Can be either string or int depending on logic
-		MessageType     string        `json:"message_type"`
+	RawMessage      string        `json:"raw_message"`
+	MessageID       int           `json:"message_id"` // Can be either string or int depending on logic
+	MessageType     string        `json:"message_type"`
 	PostType        string        `json:"post_type"`
 	SelfID          int64         `json:"self_id"` // Can be either string or int depending on logic
 	Sender          PrivateSender `json:"sender"`
@@ -295,7 +334,7 @@ func (p *Processors) SendMessageToAllClients(message map[string]interface{}) err
 	applyOpUserIDType(message)
 	var result *multierror.Error
 
-	for _, client := range p.WsServerClients {
+	for _, client := range p.SnapshotWsServerClients() {
 		// 使用接口的方法
 		err := client.SendMessage(message)
 		if err != nil {
@@ -320,7 +359,7 @@ func (p *Processors) BroadcastMessageToAllFAF(message map[string]interface{}, ap
 	}
 
 	// 并发发送到我们作为服务器连接到我们的WsServerClients
-	for _, serverClient := range p.WsServerClients {
+	for _, serverClient := range p.SnapshotWsServerClients() {
 		go func(sc callapi.WebSocketServerClienter) {
 			defer mylog.RecoverPanic("processor.broadcast")
 			_ = sc.SendMessage(message) // 忽略错误
@@ -335,7 +374,8 @@ func (p *Processors) BroadcastMessageToAllFAF(message map[string]interface{}, ap
 func (p *Processors) BroadcastMessageToAll(message map[string]interface{}, api openapi.MessageAPI, data interface{}) error {
 	applyOpUserIDType(message)
 	var wg sync.WaitGroup
-	errorCh := make(chan string, len(p.Wsclient)+len(p.WsServerClients))
+	serverClients := p.SnapshotWsServerClients()
+	errorCh := make(chan string, len(p.Wsclient)+len(serverClients))
 	defer close(errorCh)
 
 	// 并发发送到我们作为客户端的Wsclient
@@ -351,7 +391,7 @@ func (p *Processors) BroadcastMessageToAll(message map[string]interface{}, api o
 	}
 
 	// 并发发送到我们作为服务器连接到我们的WsServerClients
-	for _, serverClient := range p.WsServerClients {
+	for _, serverClient := range serverClients {
 		wg.Add(1)
 		go func(sc callapi.WebSocketServerClienter) {
 			defer wg.Done()
@@ -375,7 +415,7 @@ func (p *Processors) BroadcastMessageToAll(message map[string]interface{}, api o
 	// 仅对连接正反ws的bot应用这个判断
 	if !p.Settings.HttpOnlyBot {
 		// 检查是否所有尝试都失败了
-		if failed == len(p.Wsclient)+len(p.WsServerClients) {
+		if failed == len(p.Wsclient)+len(serverClients) {
 			// 处理全部失败的情况
 			fmt.Println("All ws event sending attempts failed.")
 			downtimemessgae := config.GetDowntimeMessage()
@@ -560,7 +600,6 @@ func (p *Processors) HandleFrameworkCommand(messageText string, data interface{}
 		realValueIncluded = contains(masterIDs, realid)
 		virtualValueIncluded = contains(masterIDs, new)
 	}
-
 
 	// me 指令处理逻辑
 	if commandMatch(cleanedMessage, config.GetMePrefix()) {

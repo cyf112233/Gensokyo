@@ -31,6 +31,7 @@ type WebSocketClient struct {
 	urlStr         string
 	cancel         context.CancelFunc
 	isReconnecting atomic.Bool              // 重连门闩（跨 goroutine 读写）
+	sendFailuresMu sync.Mutex               // 保护 sendFailures（写 Goroutine append 与 processFailedMessages 重发清空并发）
 	sendFailures   []map[string]interface{} // 存储失败的消息
 	writeCh        chan writeRequest        // 写请求通道
 	closeCh        chan struct{}            // 用于关闭的通道
@@ -96,7 +97,9 @@ func (client *WebSocketClient) startWriter() {
 			if err != nil {
 				log.Println("Error sending message:", err)
 				if !config.GetDisableErrorChan() {
+					client.sendFailuresMu.Lock()
 					client.sendFailures = append(client.sendFailures, map[string]interface{}{"message": req.data}) // 记录失败的消息
+					client.sendFailuresMu.Unlock()
 				}
 			}
 		case <-client.closeCh:
@@ -234,15 +237,20 @@ func (client *WebSocketClient) Reconnect() {
 
 // 处理发送失败的消息
 func (client *WebSocketClient) processFailedMessages() {
-	for _, failedMessage := range client.sendFailures {
+	// 先取出并清空，避免重发期间写 Goroutine 继续 append 造成竞态，
+	// 也避免 SendMessage 再次失败时 append 又被本轮一并清空而丢失。
+	client.sendFailuresMu.Lock()
+	pending := client.sendFailures
+	client.sendFailures = []map[string]interface{}{}
+	client.sendFailuresMu.Unlock()
+
+	for _, failedMessage := range pending {
 		// 尝试重新发送消息
 		err := client.SendMessage(failedMessage)
 		if err != nil {
 			mylog.Printf("Error resending message: %v\n", err)
 		}
 	}
-	// 清空失败消息列表
-	client.sendFailures = []map[string]interface{}{}
 }
 
 // 处理信息,调用腾讯api

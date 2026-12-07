@@ -700,8 +700,8 @@ func main() {
 	url.CloseDB()
 	idmap.CloseDB()
 
-	// 在关闭WebSocket客户端之前
-	for _, wsClient := range p.WsServerClients {
+	// 在关闭WebSocket客户端之前（快照遍历，避免关闭期间的增删导致竞态）
+	for _, wsClient := range p.SnapshotWsServerClients() {
 		if err := wsClient.Close(); err != nil {
 			log.Printf("Error closing WebSocket server client: %v\n", err)
 		}

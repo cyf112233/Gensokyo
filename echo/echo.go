@@ -15,16 +15,24 @@ import (
 )
 
 func init() {
-	// 在 init 函数中运行清理逻辑
+	// 在 init 函数中运行清理逻辑（唯一 ticker，StartCleanupRoutine 复用它，避免二次覆盖导致泄漏）。
 	startCleanupRoutine()
 }
 
+// cleanupTickerMu 保护 cleanupTicker 的创建/停止，避免 init 与 Start/StopCleanupRoutine 并发访问。
+var cleanupTickerMu sync.Mutex
+
 func startCleanupRoutine() {
-	cleanupTicker = time.NewTicker(30 * time.Minute)
+	cleanupTickerMu.Lock()
+	defer cleanupTickerMu.Unlock()
+	if cleanupTicker != nil {
+		return // 已启动，避免重复创建覆盖导致旧 ticker 泄漏
+	}
+	ticker := time.NewTicker(30 * time.Minute)
+	cleanupTicker = ticker
 	go func() {
 		defer mylog.RecoverPanic("echo.cleanup")
-		for {
-			<-cleanupTicker.C
+		for range ticker.C {
 			cleanupGlobalMaps()
 		}
 	}()
@@ -48,6 +56,8 @@ func cleanupSyncMap(m *sync.Map) {
 }
 
 func cleanupMessageGroupStack(stack *globalMessageGroup) {
+	stack.mu.Lock()
+	defer stack.mu.Unlock()
 	stack.stack = make([]MessageGroupPair, 0)
 }
 
@@ -455,38 +465,21 @@ func StoreRefIdxFromScene(msgID string, scene *dto.MessageScene) {
 	}
 }
 
-// StartCleanupRoutine 启动定时清理函数，每5分钟清空 globalSyncMapMsgid 和 globalReverseMapMsgid
+// StartCleanupRoutine 确保后台清理器已启动。
+// init 已启动唯一的 30 分钟 ticker（执行 cleanupGlobalMaps），此处幂等复用，
+// 避免此前"再建一个 5 分钟 ticker 覆盖全局变量"造成的旧 ticker 泄漏与双 goroutine 读同一 channel 竞态。
 func StartCleanupRoutine() {
 	onceMsgid.Do(func() {
-		cleanupTicker = time.NewTicker(5 * time.Minute)
-
-		// 启动一个协程执行清理操作
-		go func() {
-			defer mylog.RecoverPanic("echo.cleanup5m")
-			for range cleanupTicker.C {
-				fmt.Println("Starting cleanup...")
-
-				// 清空 sync.Map
-				globalSyncMapMsgid.Range(func(key, value interface{}) bool {
-					globalSyncMapMsgid.Delete(key)
-					return true
-				})
-
-				// 清空反向映射 sync.Map
-				globalReverseMapMsgid.Range(func(key, value interface{}) bool {
-					globalReverseMapMsgid.Delete(key)
-					return true
-				})
-
-				fmt.Println("Cleanup completed.")
-			}
-		}()
+		startCleanupRoutine()
 	})
 }
 
-// StopCleanupRoutine 停止定时清理函数
+// StopCleanupRoutine 停止定时清理函数（幂等；停止后置 nil，供需要时重启）。
 func StopCleanupRoutine() {
+	cleanupTickerMu.Lock()
+	defer cleanupTickerMu.Unlock()
 	if cleanupTicker != nil {
 		cleanupTicker.Stop()
+		cleanupTicker = nil
 	}
 }
