@@ -88,9 +88,50 @@ func CombinedMiddleware(api openapi.OpenAPI, apiV2 openapi.OpenAPI) gin.HandlerF
 			return
 		}
 
-		// 调用c.Next()以继续处理请求链
-		c.Next()
+		// 未硬编码的路径：按 OneBot HTTP API 约定把 /<action> 当作 action 名，
+		// 走统一分发，让所有已注册 action（含标准补齐接口）都能通过 HTTP 访问。
+		handleGenericAction(c, api, apiV2)
 	}
+}
+
+// handleGenericAction 将 /<action> 路径作为 OneBot action 分发到 handlers map。
+// 参数解析遵循 OneBot HTTP API：GET 取 query、POST 取 JSON/表单；echo 为顶层字段，
+// 从参数中剥离后透传给 ActionMessage，保证回执 echo 原样回显。
+func handleGenericAction(c *gin.Context, api openapi.OpenAPI, apiV2 openapi.OpenAPI) {
+	action := strings.Trim(strings.TrimPrefix(c.Request.URL.Path, "/"), "/")
+	if action == "" {
+		c.JSON(http.StatusNotFound, gin.H{"error": "未知 action"})
+		return
+	}
+
+	raw := make(map[string]interface{})
+	if c.Request.Method == http.MethodGet {
+		for k, vals := range c.Request.URL.Query() {
+			if len(vals) > 0 {
+				raw[k] = vals[0]
+			}
+		}
+	} else if err := c.ShouldBind(&raw); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+
+	echo := raw["echo"]
+	delete(raw, "echo")
+
+	var params callapi.ParamsContent
+	if b, err := json.Marshal(raw); err == nil {
+		if err := json.Unmarshal(b, &params); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+			return
+		}
+	}
+
+	message := callapi.ActionMessage{Action: action, Params: params, Echo: echo}
+	client := &HttpAPIClient{}
+	result := callapi.CallAPIFromDict(client, api, apiV2, message)
+	c.Header("Content-Type", "application/json")
+	c.String(http.StatusOK, result)
 }
 
 // handleSendGroupMessage 处理发送群聊消息的请求

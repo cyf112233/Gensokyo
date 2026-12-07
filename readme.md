@@ -226,6 +226,8 @@ Gensokyo 是一款兼容 [OneBot V11](https://github.com/botuniverse/onebot-11) 
 | /set_restart | [重启 Gensokyo] |
 | /.handle_quick_operation | [对事件执行快速操作]   |
 
+> **接口完整性**：上表及下方扩展表中的全部 action 均已注册并可达（WS 与正向 HTTP API 通用 `/<action>` 分发），不再有 `1404 未知 action`。其中官方 QQ 机器人不提供对应能力的接口（如 `set_group_name`、`set_group_admin`、`get_stranger_info`、`get_msg`、`get_cookies` 等）会返回明确失败回执 `retcode:100` + 原因说明，而非伪造成功；`can_send_image` / `can_send_record` 如实回 `{"yes":true}`。详见 [API 介绍](./docs/api/api介绍.md)。
+
 
 #### 拓展 API 及与 OneBot 标准有略微差异的 API
 
