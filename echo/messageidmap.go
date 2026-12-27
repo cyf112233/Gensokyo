@@ -23,6 +23,13 @@ type messageStore struct {
 var instance *messageStore
 var once sync.Once
 
+// passiveReplyWindow 是入站 msg_id 可用于被动回复的本地缓存窗口。
+// QQ 官方 2026-11-17 起将群消息被动回复有效期由 5 分钟延长至 60 分钟
+// （单聊同为 60 分钟；频道仍为 5 分钟），每条消息可回复次数：单聊 4 次、
+// 群聊 5 次，机器人开发者为群主/管理员时提升至 50 次。
+// 这里取 59 分钟，留 1 分钟余量，避免边界上被服务端判 40034005 / 40034128。
+const passiveReplyWindow = 59 * time.Minute
+
 // 惰性初始化
 func initInstance() *messageStore {
 	once.Do(func() {
@@ -80,13 +87,13 @@ func AddLazyMessageIdv2(groupID, userID, messageID string, timestamp time.Time) 
 	}
 }
 
-// GetLazyMessagesId 获取指定群号中最近 4 分钟内的 message_id
+// GetLazyMessagesId 获取指定群号中 passiveReplyWindow 内的 message_id
 func GetLazyMessagesId(groupID string) string {
 	store := initInstance()
 
 	// 获取当前时间和时间窗口
 	now := time.Now()
-	fourMinutesAgo := now.Add(-4 * time.Minute)
+	windowStart := now.Add(-passiveReplyWindow)
 
 	// 从 sync.Map 获取记录
 	value, ok := store.records.Load(groupID)
@@ -94,7 +101,7 @@ func GetLazyMessagesId(groupID string) string {
 		return generateDefaultMessageID(groupID)
 	}
 
-	// 类型断言并筛选最近 4 分钟的消息
+	// 类型断言并筛选 passiveReplyWindow 内的消息
 	records, ok := value.([]messageRecord)
 	if !ok || len(records) == 0 {
 		return generateDefaultMessageID(groupID)
@@ -103,10 +110,10 @@ func GetLazyMessagesId(groupID string) string {
 	var selectedRecord *messageRecord
 	var validRecords []messageRecord
 
-	// 筛选最近 4 分钟的消息，同时找出使用次数为0且时间最近的记录
+	// 筛选窗口内的消息，同时找出使用次数为0且时间最近的记录
 	for i := range records {
 		record := records[i]
-		if record.timestamp.After(fourMinutesAgo) {
+		if record.timestamp.After(windowStart) {
 			// 添加到有效记录中
 			validRecords = append(validRecords, record)
 
@@ -143,7 +150,7 @@ func GetLazyMessagesId(groupID string) string {
 func GetLazyMessagesIdv2(groupID, userID string) string {
 	store := initInstance()
 	now := time.Now() // 统一时间基准
-	fourMinutesAgo := now.Add(-4 * time.Minute)
+	windowStart := now.Add(-passiveReplyWindow)
 	key := groupID + "." + userID
 
 	// 获取记录
@@ -159,13 +166,13 @@ func GetLazyMessagesIdv2(groupID, userID string) string {
 		return generateDefaultMessageID(groupID)
 	}
 
-	// 筛选最近 4 分钟的记录并找最优记录，同时清理过期记录
+	// 筛选窗口内的记录并找最优记录，同时清理过期记录
 	var selectedRecord *messageRecord
 	var validRecords []messageRecord
 
 	for i := range records {
 		record := records[i]
-		if record.timestamp.After(fourMinutesAgo) {
+		if record.timestamp.After(windowStart) {
 			// 保留有效记录
 			validRecords = append(validRecords, record)
 
